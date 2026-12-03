@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.6"
+APP_VERSION = "сборка 2026-12-03.7"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -148,18 +148,63 @@ st.set_page_config(page_title=TITLE, layout="wide")
 # Оформление: крупные жирные цифры в карточках и аккуратная таблица оплат.
 st.markdown("""
 <style>
-[data-testid="stMetricValue"] { font-weight: 800; font-size: 2.2rem; }
-[data-testid="stMetricLabel"] { font-size: 1rem; }
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&display=swap');
+
+html, body, [class*="css"] {
+    font-family: 'Inter', -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+.stApp { background: #f5f6f8; }
+.block-container { padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1500px; }
+
+[data-testid="stSidebar"] { background: #ffffff; border-right: 1px solid #e8eaee; }
+
+h1 { font-weight: 800; letter-spacing: -0.03em; }
+h2, h3 { font-weight: 700; letter-spacing: -0.02em; }
+
+[data-testid="stMetric"] {
+    background: #ffffff;
+    border: 1px solid #e8eaee;
+    border-radius: 16px;
+    padding: 18px 20px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .04);
+}
+[data-testid="stMetricValue"] { font-weight: 800; font-size: 2rem; }
+[data-testid="stMetricLabel"] { font-size: .95rem; color: #5b6472; }
+
+.stButton > button { border-radius: 10px; font-weight: 600; }
+div[data-testid="stExpander"] { border: 1px solid #e8eaee; border-radius: 12px; }
+hr { margin: 1.2rem 0; border-color: #e8eaee; }
+
 .paytable { width: 100%; border-collapse: collapse; font-size: 1rem; margin-top: 4px; }
-.paytable th { text-align: left; padding: 8px 10px; border-bottom: 2px solid #e6e6e6;
-               color: #555; font-weight: 600; }
-.paytable th.num, .paytable td.num { text-align: right; }
-.paytable td { padding: 8px 10px; border-bottom: 1px solid #f0f0f0; }
-.paytable tr.total td { font-weight: 800; border-top: 2px solid #e6e6e6; border-bottom: none; }
+.paytable th { text-align: left; padding: 10px 12px; border-bottom: 2px solid #e8eaee;
+               color: #5b6472; font-weight: 600; }
+.paytable th.num, .paytable td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.paytable td { padding: 10px 12px; border-bottom: 1px solid #f1f2f4; }
+.paytable tr.total td { font-weight: 800; border-top: 2px solid #e8eaee; border-bottom: none; }
 </style>
 """, unsafe_allow_html=True)
 
 WEEKDAYS = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт", 5: "Сб", 6: "Вс"}
+
+# Единый стиль графиков: спокойная палитра, без рамок и лишних сеток.
+PALETTE = ["#2E7D32", "#C8553D", "#1565C0", "#EF6C00", "#6A1B9A", "#00897B", "#8D6E63"]
+try:
+    import plotly.io as pio
+
+    pio.templates["armdash"] = go.layout.Template(layout=dict(
+        font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=13, color="#1F2937"),
+        colorway=PALETTE,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        margin=dict(t=56, b=20, l=8, r=8),
+        hoverlabel=dict(bgcolor="white", font_size=12),
+        xaxis=dict(gridcolor="#eef0f3", zeroline=False, linecolor="#e8eaee"),
+        yaxis=dict(gridcolor="#eef0f3", zeroline=False, linecolor="#e8eaee"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+    ))
+    pio.templates.default = "plotly_white+armdash"
+except Exception:                                          # noqa: BLE001
+    pass
 
 
 def money(x: float) -> str:
