@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.3"
+APP_VERSION = "сборка 2026-12-03.4"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -194,10 +194,9 @@ def _read_sheet(sh, title: str) -> pd.DataFrame:
 def fetch_raw() -> tuple[pd.DataFrame, pd.DataFrame]:
     import gspread
 
-    sheet_orders = CFG["sheets"].get("orders")
-    sheet_items = CFG["sheets"].get("items")
-    if not sheet_orders:
-        raise ValueError("В настройках не указан лист с заказами (sheets.orders).")
+    # Названия листов могут не дойти из Secrets — подставляем те, что создаёт приёмник.
+    sheet_orders = CFG["sheets"].get("orders") or "Заказы"
+    sheet_items = CFG["sheets"].get("items") or "Позиции"
 
     gc = google_client()
     sh = gc.open_by_key(CFG["spreadsheet_id"])
