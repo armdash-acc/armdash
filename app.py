@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.10"
+APP_VERSION = "сборка 2026-12-03.12"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -180,6 +180,8 @@ hr { margin: 1.2rem 0; border-color: #e8eaee; }
                color: #5b6472; font-weight: 600; }
 .paytable th.num, .paytable td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .paytable td { padding: 10px 12px; border-bottom: 1px solid #f1f2f4; }
+.paytable th:first-child, .paytable td:first-child { width: 44%; }
+.paytable th.num, .paytable td.num { width: 28%; white-space: nowrap; }
 .paytable tr.total td { font-weight: 800; border-top: 2px solid #e8eaee; border-bottom: none; }
 </style>
 """, unsafe_allow_html=True)
@@ -766,7 +768,16 @@ def page_sources() -> None:
     table["Выручка, ₽"] = table["Выручка, ₽"].map(money_str)
     table["Средний чек, ₽"] = table["Средний чек, ₽"].map(money_str)
     table["Доля"] = table["Доля"].map(lambda v: f"{v:.1%}")
-    st.table(table.set_index(D_SRC))
+    st.dataframe(
+        table.set_index(D_SRC),
+        use_container_width=True,
+        column_config={
+            "Заказов": st.column_config.TextColumn("Заказов", width="small"),
+            "Выручка, ₽": st.column_config.TextColumn("Выручка, ₽", width="medium"),
+            "Средний чек, ₽": st.column_config.TextColumn("Средний чек, ₽", width="small"),
+            "Доля": st.column_config.TextColumn("Доля", width="small"),
+        },
+    )
 
 
 def page_assortment() -> None:
@@ -898,19 +909,27 @@ def page_assortment() -> None:
     bar.update_traces(cliponaxis=False, marker_line_width=0)
     chart_layout(bar, "Топ-15 по выручке в день", height=460)
     st.plotly_chart(bar, use_container_width=True)
-    st.caption("Сравнение только по выручке. Количество не складываю и не сравниваю: "
-               "у весовых блюд оно в килограммах, у остальных в штуках.")
-    view = shown.rename(columns={
-        "Кол-во": "Кол-во, шт/кг",
-        "Выручка": "Выручка, ₽",
-        "Среднее кол-во в день": "Среднее кол-во в день",
-        "Средняя выручка в день": "Средняя выручка в день, ₽",
-    })
-    view["Кол-во, шт/кг"] = [int_str(v) for v in view["Кол-во, шт/кг"]]
+    st.caption("Сравнение только по выручке. Количество не складываю: в СБИС у разных блюд "
+               "разные единицы — мясо в граммах, гарниры в килограммах, штучное в штуках. "
+               "Колонка «Кол-во (как в СБИС)» показана для справки. Средние «в день» "
+               "остались на графике, чтобы таблица была узкой.")
+
+    total_rev = float(by["Выручка"].sum()) or 1.0
+    view = shown.rename(columns={"Кол-во": "Кол-во (как в СБИС)", "Выручка": "Выручка, ₽"}).copy()
+    view["Доля выручки"] = [f"{float(v) / total_rev:.0%}" for v in view["Выручка, ₽"]]
+    view["Кол-во (как в СБИС)"] = [int_str(v) for v in view["Кол-во (как в СБИС)"]]
     view["Выручка, ₽"] = [money_str(v) for v in view["Выручка, ₽"]]
-    view["Среднее кол-во в день"] = [int_str(v) for v in view["Среднее кол-во в день"]]
-    view["Средняя выручка в день, ₽"] = [money_str(v) for v in view["Средняя выручка в день, ₽"]]
-    st.dataframe(view.set_index(D_DISH), use_container_width=True)
+    view = view[[D_DISH, "Кол-во (как в СБИС)", "Выручка, ₽", "Доля выручки"]]
+
+    st.dataframe(
+        view.set_index(D_DISH),
+        use_container_width=True,
+        column_config={
+            "Кол-во (как в СБИС)": st.column_config.TextColumn("Кол-во (как в СБИС)", width="small"),
+            "Выручка, ₽": st.column_config.TextColumn("Выручка, ₽", width="medium"),
+            "Доля выручки": st.column_config.TextColumn("Доля выручки", width="small"),
+        },
+    )
 
 
 def page_diagnostics() -> None:
