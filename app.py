@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.4"
+APP_VERSION = "сборка 2026-12-03.5"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -541,11 +541,17 @@ def page_overview() -> None:
         pay_rows.append(("Прочие (без оплаты)", rev - known))
 
         pay = pd.DataFrame(pay_rows, columns=["Способ оплаты", "Сумма"])
+        pay = pd.concat(
+            [pay, pd.DataFrame([{"Способ оплаты": "ИТОГО", "Сумма": pay["Сумма"].sum()}])],
+            ignore_index=True,
+        )
         pay["Доля от выручки"] = pay["Сумма"] / rev if rev else 0.0
 
         st.markdown("**Способы оплаты**")
         st.dataframe(
-            pay.style.format({"Сумма": "{:,.0f}", "Доля от выручки": "{:.1%}"}),
+            pay.style.format({"Сумма": "{:,.0f}", "Доля от выручки": "{:.1%}"})
+               .apply(lambda s: ["font-weight: 600" if i == len(pay) - 1 else ""
+                                 for i in range(len(pay))], axis=0),
             use_container_width=True, hide_index=True,
         )
         if not any(label in o_sales.columns for label in ("Яндекс", "Ланч")):
