@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.7"
+APP_VERSION = "сборка 2026-12-03.9"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -186,21 +186,43 @@ hr { margin: 1.2rem 0; border-color: #e8eaee; }
 
 WEEKDAYS = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт", 5: "Сб", 6: "Вс"}
 
-# Единый стиль графиков: спокойная палитра, без рамок и лишних сеток.
-PALETTE = ["#2E7D32", "#C8553D", "#1565C0", "#EF6C00", "#6A1B9A", "#00897B", "#8D6E63"]
+# Единый стиль графиков: пастельная палитра, без рамок и лишних сеток.
+PALETTE = ["#9DBFA5", "#E3B0A0", "#A6C1DD", "#EBD3A8", "#C4B7D4", "#A9D6CB", "#D6C3AC"]
+WEEKDAY_COLOR = "#9DBFA5"
+WEEKEND_COLOR = "#E3B0A0"
+
+CHART_H = 380
+
+
+def chart_layout(fig, title: str = "", height: int = CHART_H, legend: bool = False):
+    """Компактные размеры, чтобы заголовок и подписи влезали целиком."""
+    fig.update_layout(
+        title=dict(text=title, x=0, xanchor="left",
+                   font=dict(size=15, color="#1F2937")),
+        height=height,
+        margin=dict(t=64, b=24, l=8, r=16),
+        showlegend=legend,
+        legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0,
+                    bgcolor="rgba(0,0,0,0)"),
+    )
+    return fig
+
+
 try:
     import plotly.io as pio
 
     pio.templates["armdash"] = go.layout.Template(layout=dict(
-        font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=13, color="#1F2937"),
+        font=dict(family="Inter, Segoe UI, Roboto, sans-serif", size=12, color="#374151"),
         colorway=PALETTE,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        margin=dict(t=56, b=20, l=8, r=8),
-        hoverlabel=dict(bgcolor="white", font_size=12),
-        xaxis=dict(gridcolor="#eef0f3", zeroline=False, linecolor="#e8eaee"),
-        yaxis=dict(gridcolor="#eef0f3", zeroline=False, linecolor="#e8eaee"),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+        margin=dict(t=64, b=24, l=8, r=16),
+        hoverlabel=dict(bgcolor="white", font_size=12, bordercolor="#e8eaee"),
+        xaxis=dict(gridcolor="#f0f1f3", zeroline=False, linecolor="#e8eaee",
+                   tickfont=dict(size=11)),
+        yaxis=dict(gridcolor="#f0f1f3", zeroline=False, linecolor="#e8eaee",
+                   tickfont=dict(size=11)),
+        legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0),
     ))
     pio.templates.default = "plotly_white+armdash"
 except Exception:                                          # noqa: BLE001
@@ -355,6 +377,10 @@ MONTH_RU = ["", "Январь", "Февраль", "Март", "Апрель", "�
 PERIODS = pd.period_range(DATA_MIN, DATA_MAX, freq="M")
 MONTH_LABELS = [f"{MONTH_RU[p.month]} {p.year}" for p in PERIODS]
 
+PREV_MONTH = "◀  предыдущий месяц"
+NEXT_MONTH = "следующий месяц  ▶"
+MONTH_OPTIONS = [PREV_MONTH] + MONTH_LABELS + [NEXT_MONTH]
+
 
 def month_index(d: date) -> int:
     for i, p in enumerate(PERIODS):
@@ -371,10 +397,18 @@ def set_period(start: date, end: date) -> None:
 
 
 def pick_month() -> None:
-    """Выбор месяца в списке."""
-    i = MONTH_LABELS.index(st.session_state["month_pick"])
-    p = PERIODS[i]
-    set_period(p.start_time.date(), p.end_time.date())
+    """Выбор элемента списка. Стрелки — прямо в списке, чтобы на телефоне не разваливалось."""
+    value = st.session_state["month_pick"]
+    if value == PREV_MONTH:
+        shift_month(-1)
+    elif value == NEXT_MONTH:
+        shift_month(1)
+    else:
+        i = MONTH_LABELS.index(value)
+        p = PERIODS[i]
+        set_period(p.start_time.date(), p.end_time.date())
+    # возвращаем подпись на текущий месяц, чтобы список не «залипал» на стрелке
+    st.session_state["month_pick"] = MONTH_LABELS[month_index(st.session_state["d1"])]
 
 
 def shift_month(delta: int) -> None:
@@ -432,13 +466,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### Период")
 
-    nav = st.columns([1, 3, 1])
-    nav[0].button("◀", on_click=shift_month, args=(-1,), use_container_width=True,
-                  help="Предыдущий месяц")
-    nav[1].selectbox("Месяц", MONTH_LABELS, key="month_pick",
-                     on_change=pick_month, label_visibility="collapsed")
-    nav[2].button("▶", on_click=shift_month, args=(1,), use_container_width=True,
-                  help="Следующий месяц")
+    st.selectbox("Месяц", MONTH_OPTIONS, key="month_pick", on_change=pick_month)
 
     r1 = st.columns(3)
     r1[0].button("7 дней", on_click=set_period, args=(DATA_MAX - timedelta(days=6), DATA_MAX),
@@ -566,15 +594,20 @@ def page_overview() -> None:
              .reset_index())
     daily.columns = ["Дата", "Сумма"]
     daily["Подпись"] = [f"{d:%d.%m.%y} ({WEEKDAYS[d.weekday()]})" for d in daily["Дата"]]
-    daily["Цвет"] = ["#FF5252" if d.weekday() >= 5 else "#4CAF50" for d in daily["Дата"]]
+    daily["Цвет"] = [WEEKEND_COLOR if d.weekday() >= 5 else WEEKDAY_COLOR for d in daily["Дата"]]
 
+    # подписи на каждом столбце читаются только пока столбцов немного
+    show_text = len(daily) <= 45
     fig = go.Figure(go.Bar(
-        x=daily["Подпись"], y=daily["Сумма"], text=[money(v) for v in daily["Сумма"]],
-        textposition="outside", marker_color=daily["Цвет"],
+        x=daily["Подпись"], y=daily["Сумма"],
+        text=[money(v) for v in daily["Сумма"]] if show_text else None,
+        textposition="outside" if show_text else "none", cliponaxis=False,
+        marker_color=daily["Цвет"], marker_line_width=0,
         hovertemplate="Дата: %{x}<br>Выручка: %{y:,.0f} ₽<extra></extra>",
     ))
-    fig.update_layout(title="Выручка по дням", xaxis_tickangle=45, hovermode="x unified",
-                      yaxis_title="Сумма", yaxis_tickformat=",.0f", margin=dict(t=50))
+    fig.update_layout(xaxis_tickangle=45, hovermode="x unified", yaxis_title="Сумма",
+                      yaxis_tickformat=",.0f", bargap=0.35)
+    chart_layout(fig, "Выручка по дням", height=420)
     st.plotly_chart(fig, use_container_width=True)
 
     cl, cr = st.columns(2)
@@ -643,8 +676,8 @@ def page_overview() -> None:
         textposition="outside", marker_color="#2196F3",
         hovertemplate="%{x}: %{y:,.0f} ₽<extra></extra>",
     ))
-    fig_day.update_layout(title="Средняя выручка по дням недели", yaxis_title="Сумма",
-                          yaxis_tickformat=",.0f", hovermode="x unified")
+    fig_day.update_layout(yaxis_title="Сумма", yaxis_tickformat=",.0f", hovermode="x unified")
+    chart_layout(fig_day, "Средняя выручка по дням недели", height=360)
     st.plotly_chart(fig_day, use_container_width=True)
 
     # --- среднее по часам ---------------------------------------------------
@@ -659,9 +692,9 @@ def page_overview() -> None:
             textposition="outside", marker_color="#FF9800",
             hovertemplate="%{x}:00 — %{y:,.0f} ₽<extra></extra>",
         ))
-        fig_hour.update_layout(title="Средняя выручка по часам", xaxis_title="Час",
-                               yaxis_title="Сумма", yaxis_tickformat=",.0f",
-                               hovermode="x unified")
+        fig_hour.update_layout(xaxis_title="Час", yaxis_title="Сумма",
+                               yaxis_tickformat=",.0f", hovermode="x unified")
+        chart_layout(fig_hour, "Средняя выручка по часам", height=340)
         st.plotly_chart(fig_hour, use_container_width=True)
 
 
@@ -690,31 +723,33 @@ def page_sources() -> None:
             by, x=D_SRC, y="Выручка", text=[money(v) for v in by["Выручка"]],
             title="Выручка по источникам", color=D_SRC,
         )
-        fig.update_traces(textposition="outside")
-        fig.update_layout(showlegend=False, yaxis_tickformat=",.0f",
-                          margin=dict(t=60, b=10))
+        fig.update_traces(textposition="outside", cliponaxis=False, marker_line_width=0)
+        fig.update_layout(yaxis_tickformat=",.0f", bargap=0.4)
+        chart_layout(fig, "Выручка по источникам", height=340)
         st.plotly_chart(fig, use_container_width=True)
     with cr:
-        pie = px.pie(by, values="Выручка", names=D_SRC, hole=0.45,
-                     title="Доли источников")
-        pie.update_traces(hovertemplate="%{label}: %{value:,.0f} ₽ (%{percent})<extra></extra>")
+        pie = px.pie(by, values="Выручка", names=D_SRC, hole=0.45)
+        pie.update_traces(hovertemplate="%{label}: %{value:,.0f} ₽ (%{percent})<extra></extra>",
+                          textinfo="label+percent", textposition="inside",
+                          marker_line_color="white", marker_line_width=2)
+        chart_layout(pie, "Доли источников", height=340)
         st.plotly_chart(pie, use_container_width=True)
 
     fig2 = px.bar(
         by, x=D_SRC, y="Заказы", text="Заказы",
         title="Количество заказов по источникам", color=D_SRC,
     )
-    fig2.update_traces(textposition="outside")
-    fig2.update_layout(showlegend=False, margin=dict(t=60, b=10))
+    fig2.update_traces(textposition="outside", cliponaxis=False, marker_line_width=0)
+    fig2.update_layout(bargap=0.4)
+    chart_layout(fig2, "Количество заказов по источникам", height=320)
     st.plotly_chart(fig2, use_container_width=True)
 
     st.markdown("#### Подробно")
     table = by.copy()
-    table["Сумма"] = table["Выручка"].map(money)
+    table["Выручка"] = table["Выручка"].map(money)
     table["Средний чек"] = table["Средний чек"].map(money)
     table["Доля"] = table["Доля"].map(lambda v: f"{v:.1%}")
-    st.table(table.rename(columns={"Заказы": "Заказов", "Выручка": "Выручка"})
-                   .set_index(D_SRC))
+    st.table(table.set_index(D_SRC))
 
 
 def page_assortment() -> None:
@@ -751,9 +786,8 @@ def page_assortment() -> None:
     by["Средняя выручка в день"] = by["Выручка"] / NUM_DAYS
     by = by.sort_values("Средняя выручка в день", ascending=False)
 
-    total = pd.DataFrame([{D_DISH: "ИТОГО", "Кол-во": by["Кол-во"].sum(),
-                           "Выручка": by["Выручка"].sum(),
-                           "Среднее кол-во в день": by["Среднее кол-во в день"].sum(),
+    total = pd.DataFrame([{D_DISH: "ИТОГО", "Кол-во": "—", "Выручка": by["Выручка"].sum(),
+                           "Среднее кол-во в день": "—",
                            "Средняя выручка в день": by["Средняя выручка в день"].sum()}])
     shown = pd.concat([total, by], ignore_index=True)
 
@@ -822,15 +856,15 @@ def page_assortment() -> None:
         if len(mix):
             st.markdown("#### Доли по выручке (пересчитаны от сумм заказов)")
             st.caption("Сумма каждого заказа взята из листа заказов и распределена по его "
-                       "блюдам пропорционально. Абсолютные рубли не показываю — они завышены.")
-            st.plotly_chart(
-                px.bar(mix.head(15), x="Доля выручки", y=D_DISH, orientation="h",
-                       title="Топ-15 по доле выручки"),
-                use_container_width=True,
-            )
+                       "блюдам пропорционально. Абсолютные рубли не показываю — они завышены. "
+                       "Количество не складываю: у разных блюд разные единицы.")
+            bar2 = px.bar(mix.head(15), x="Доля выручки", y=D_DISH, orientation="h")
+            bar2.update_traces(cliponaxis=False, marker_line_width=0)
+            chart_layout(bar2, "Топ-15 по доле выручки", height=460)
+            st.plotly_chart(bar2, use_container_width=True)
             st.dataframe(
-                mix.style.format({"Доля выручки": "{:.1%}", "Доля кол-ва": "{:.1%}",
-                                  "Выручка": "{:,.0f}"}),
+                mix.set_index(D_DISH).style.format(
+                    {"Доля выручки": "{:.1%}", "Доля кол-ва": "{:.1%}", "Выручка": "{:,.0f}"}),
                 use_container_width=True,
             )
         return
@@ -841,17 +875,13 @@ def page_assortment() -> None:
         st.warning(f"Сумма позиций относится к выручке как {ratio:.2f} — близко, но не 1.0. "
                    "Проверьте «Диагностику».")
 
-    cl, cr = st.columns(2)
-    with cl:
-        st.plotly_chart(px.bar(by.head(15), x="Средняя выручка в день", y=D_DISH,
-                               orientation="h", title="Топ-15 по выручке в день"),
-                        use_container_width=True)
-    with cr:
-        st.plotly_chart(px.bar(by.sort_values("Среднее кол-во в день", ascending=False).head(15),
-                               x="Среднее кол-во в день", y=D_DISH, orientation="h",
-                               title="Топ-15 по количеству в день"),
-                        use_container_width=True)
-    st.dataframe(shown, use_container_width=True)
+    bar = px.bar(by.head(15), x="Средняя выручка в день", y=D_DISH, orientation="h")
+    bar.update_traces(cliponaxis=False, marker_line_width=0)
+    chart_layout(bar, "Топ-15 по выручке в день", height=460)
+    st.plotly_chart(bar, use_container_width=True)
+    st.caption("Сравнение только по выручке. Количество не складываю и не сравниваю: "
+               "у весовых блюд оно в килограммах, у остальных в штуках.")
+    st.dataframe(shown.set_index(D_DISH), use_container_width=True)
 
 
 def page_diagnostics() -> None:
