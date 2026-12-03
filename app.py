@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.12"
+APP_VERSION = "сборка 2026-12-03.13"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -182,7 +182,15 @@ hr { margin: 1.2rem 0; border-color: #e8eaee; }
 .paytable td { padding: 10px 12px; border-bottom: 1px solid #f1f2f4; }
 .paytable th:first-child, .paytable td:first-child { width: 44%; }
 .paytable th.num, .paytable td.num { width: 28%; white-space: nowrap; }
-.paytable tr.total td { font-weight: 800; border-top: 2px solid #e8eaee; border-bottom: none; }
+.paytable tr.total td { font-weight: 800; background: #edeff2; border-top: 2px solid #e8eaee; }
+.grid { width: 100%; border-collapse: collapse; font-size: .92rem; }
+.grid th { text-align: right; padding: 7px 8px; border-bottom: 2px solid #e8eaee;
+           color: #5b6472; font-weight: 600; white-space: nowrap; }
+.grid th:first-child { text-align: left; }
+.grid td { text-align: right; padding: 7px 8px; border-bottom: 1px solid #f1f2f4;
+           white-space: nowrap; font-variant-numeric: tabular-nums; }
+.grid td:first-child { text-align: left; white-space: normal; }
+.grid tr.total td { background: #edeff2; font-weight: 800; border-bottom: none; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -249,6 +257,17 @@ def int_str(value) -> str:
         return f"{float(value):,.0f}".replace(",", " ")
     except (TypeError, ValueError):
         return str(value)
+
+
+def html_table(headers: list[str], rows: list[tuple[list[str], bool]]) -> str:
+    """Простая таблица с подсветкой итоговой строки — одинаково на компьютере и телефоне."""
+    head = "".join(f"<th>{h}</th>" for h in headers)
+    body = ""
+    for cells, is_total in rows:
+        cls = " class='total'" if is_total else ""
+        body += f"<tr{cls}>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
+    return (f"<table class='grid'><thead><tr>{head}</tr></thead>"
+            f"<tbody>{body}</tbody></table>")
 
 
 # --------------------------------------------------------------------------- #
@@ -763,21 +782,17 @@ def page_sources() -> None:
     st.plotly_chart(fig2, use_container_width=True)
 
     st.markdown("#### Подробно")
-    table = by.rename(columns={"Заказы": "Заказов", "Выручка": "Выручка, ₽",
-                               "Средний чек": "Средний чек, ₽"}).copy()
-    table["Выручка, ₽"] = table["Выручка, ₽"].map(money_str)
-    table["Средний чек, ₽"] = table["Средний чек, ₽"].map(money_str)
-    table["Доля"] = table["Доля"].map(lambda v: f"{v:.1%}")
-    st.dataframe(
-        table.set_index(D_SRC),
-        use_container_width=True,
-        column_config={
-            "Заказов": st.column_config.TextColumn("Заказов", width="small"),
-            "Выручка, ₽": st.column_config.TextColumn("Выручка, ₽", width="medium"),
-            "Средний чек, ₽": st.column_config.TextColumn("Средний чек, ₽", width="small"),
-            "Доля": st.column_config.TextColumn("Доля", width="small"),
-        },
-    )
+    rows = []
+    for _, r in by.iterrows():
+        rows.append(([str(r[D_SRC]), int_str(r["Заказы"]), money_str(r["Выручка"]),
+                      money_str(r["Средний чек"]), f"{r['Доля']:.0%}"], False))
+    total_cnt = float(by["Заказы"].sum())
+    rows.append((["ИТОГО", int_str(total_cnt),
+                  money_str(by["Выручка"].sum()),
+                  money_str(by["Выручка"].sum() / total_cnt if total_cnt else 0.0),
+                  "100%"], True))
+    st.markdown(html_table([D_SRC, "Заказов", "Выручка, ₽", "Средний чек, ₽", "Доля"], rows),
+                unsafe_allow_html=True)
 
 
 def page_assortment() -> None:
@@ -914,21 +929,24 @@ def page_assortment() -> None:
                "Колонка «Кол-во (как в СБИС)» показана для справки. Средние «в день» "
                "остались на графике, чтобы таблица была узкой.")
 
-    total_rev = float(by["Выручка"].sum()) or 1.0
-    view = shown.rename(columns={"Кол-во": "Кол-во (как в СБИС)", "Выручка": "Выручка, ₽"}).copy()
-    view["Доля выручки"] = [f"{float(v) / total_rev:.0%}" for v in view["Выручка, ₽"]]
-    view["Кол-во (как в СБИС)"] = [int_str(v) for v in view["Кол-во (как в СБИС)"]]
-    view["Выручка, ₽"] = [money_str(v) for v in view["Выручка, ₽"]]
-    view = view[[D_DISH, "Кол-во (как в СБИС)", "Выручка, ₽", "Доля выручки"]]
+    # Единица измерения появится, как только её добавят в выгрузку.
+    unit_col = next((c for c in items.columns
+                     if str(c).strip().lower() in ("ед", "ед.", "единица", "ед.изм",
+                                                   "единица измерения", "unit")), None)
+    units = items.groupby(D_DISH)[unit_col].first().to_dict() if unit_col else {}
 
-    st.dataframe(
-        view.set_index(D_DISH),
-        use_container_width=True,
-        column_config={
-            "Кол-во (как в СБИС)": st.column_config.TextColumn("Кол-во (как в СБИС)", width="small"),
-            "Выручка, ₽": st.column_config.TextColumn("Выручка, ₽", width="medium"),
-            "Доля выручки": st.column_config.TextColumn("Доля выручки", width="small"),
-        },
+    total_rev = float(by["Выручка"].sum()) or 1.0
+    rows = []
+    for _, r in by.iterrows():
+        share = float(r["Выручка"]) / total_rev
+        rows.append(([str(r[D_DISH]), int_str(r["Кол-во"]),
+                      str(units.get(r[D_DISH], "—")), money_str(r["Выручка"]),
+                      f"{share:.0%}"], False))
+    rows.append((["ИТОГО", "—", "—", money_str(by["Выручка"].sum()), "100%"], True))
+
+    st.markdown(
+        html_table([D_DISH, "Кол-во", "Ед.", "Выручка, ₽", "Доля выручки"], rows),
+        unsafe_allow_html=True,
     )
 
 
