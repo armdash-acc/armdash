@@ -569,7 +569,7 @@ _ALIASES: dict[str, tuple[str, ...]] = {
 for _k in DEFAULT_COLUMNS:
     _ALIASES[f"col_{_k}"] = (_k, DEFAULT_COLUMNS[_k].lower())
 
-REQUIRED_KEYS = ("spreadsheet_id", "credentials_file")
+REQUIRED_KEYS = ("spreadsheet_id",)
 
 
 class ConfigError(ValueError):
@@ -641,8 +641,12 @@ def resolve_config(raw: dict | None) -> dict:
             value, found = _lookup_loose(flat, ("cred", "service", "google", "auth", "ключ"),
                                          ("file", "path", "json"))
         if value is None:
-            cfg["missing"].append(key)
-            value = {"client_name": "Дашборд", "login": "admin", "password": "admin"}.get(key)
+            if key == "credentials_file":
+                # В облаке ключ приходит из Secrets, файл не нужен — не считаем ошибкой.
+                value = "credentials.json"
+            else:
+                cfg["missing"].append(key)
+                value = {"client_name": "Дашборд", "login": "admin", "password": "admin"}.get(key)
         cfg[key] = value
         cfg.setdefault("found_as", {})[key] = found
 

@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.2"
+APP_VERSION = "сборка 2026-12-03.3"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -527,17 +527,31 @@ def page_overview() -> None:
             pie.update_traces(hovertemplate="%{label}: %{value:,.0f} ₽ (%{percent})<extra></extra>")
             st.plotly_chart(pie, use_container_width=True)
     with cr:
-        # Только фактически зафиксированные оплаты. «Не оплачено» не показываем:
-        # часть оплат проходит вне СБИС (сайт, агрегаторы) — это норма, а не долг.
-        pay = pd.DataFrame({"Тип": ["Наличные", "Карта"], "Сумма": [cash, card]})
-        pay = pay[pay["Сумма"] > 0]
-        if len(pay):
-            pie2 = px.pie(pay, values="Сумма", names="Тип", hole=0.4,
-                          title="Оплаты, зафиксированные в СБИС")
-            pie2.update_traces(hovertemplate="%{label}: %{value:,.0f} ₽ (%{percent})<extra></extra>")
-            st.plotly_chart(pie2, use_container_width=True)
-        else:
-            st.info("Оплаты в СБИС по этому периоду не зафиксированы.")
+        # Пять независимых способов. «Прочие» — это не оплата, а остаток:
+        # выручка минус всё, что реально зафиксировано.
+        # Яндекс и Ланч — отдельные способы; пока интеграции нет, там нули.
+        pay_rows: list[tuple[str, float]] = [("Наличные", cash), ("Карта", card)]
+
+        for label in ("Яндекс", "Ланч"):
+            col = next((c for c in o_sales.columns
+                        if label.lower() in str(c).lower()), None)
+            value = float(u.parse_money(o_sales[col]).fillna(0).sum()) if col else 0.0
+            pay_rows.append((label, value))
+
+        known = sum(v for _, v in pay_rows)
+        pay_rows.append(("Прочие (без оплаты)", rev - known))
+
+        pay = pd.DataFrame(pay_rows, columns=["Способ оплаты", "Сумма"])
+        pay["Доля от выручки"] = pay["Сумма"] / rev if rev else 0.0
+
+        st.markdown("**Способы оплаты**")
+        st.dataframe(
+            pay.style.format({"Сумма": "{:,.0f}", "Доля от выручки": "{:.1%}"}),
+            use_container_width=True, hide_index=True,
+        )
+        if not any(label in o_sales.columns for label in ("Яндекс", "Ланч")):
+            st.caption("Яндекс и Ланч появятся отдельными строками, когда подключим "
+                       "интеграцию с агрегаторами.")
 
     # --- среднее по дням недели --------------------------------------------
     st.markdown("### Среднее по дням недели")
@@ -839,5 +853,6 @@ PAGES = {
     "Фудкост": page_foodcost,
 }
 PAGES[page]()
+
 
 
