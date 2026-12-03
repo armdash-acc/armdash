@@ -1,0 +1,843 @@
+"""
+Дашборд "Армянский шашлык".
+
+Запуск:
+    streamlit run app.py
+
+Что исправлено по сравнению с прошлой версией:
+  1. НЕТ page_icon и НЕТ st.form — если вы всё ещё видите "оле" и "Один параметр",
+     значит запущен другой файл/процесс (см. блок "Отладка" в сайдбаре).
+  2. Период хранится в st.session_state, виджеты привязаны к ключам БЕЗ value=
+     и читаются как возвращаемое значение, а не из session_state.
+  3. Дубли заказов удаляются только ПОЛНЫЕ. Строки с повторным order_id
+     не выбрасываются, а показываются с суммой (раньше они молча удалялись).
+  4. Числа разбираются с пробелами/NBSP/₽/запятой, даты — без путаницы день/месяц.
+  5. Даты, которые не удалось разобрать, видны в "Диагностике", а не исчезают.
+  6. Позиции не дедуплицируются по (заказ, блюдо) — это могли быть две порции.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+import yaml
+
+import data_utils as u
+
+BASE = Path(__file__).resolve().parent
+CFG_PATH = BASE / "config.yaml"
+
+# Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
+APP_VERSION = "сборка 2026-12-03.2"
+
+# Если файл обновили, а сессия осталась — данные в памяти старые.
+# Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
+if st.session_state.get("_build") != APP_VERSION:
+    st.session_state["_build"] = APP_VERSION
+    st.session_state["data_loaded"] = False
+
+# --------------------------------------------------------------------------- #
+#  Конфиг
+# --------------------------------------------------------------------------- #
+def _secrets():
+    """
+    Возвращает st.secrets, только если файл секретов реально существует.
+
+    Иначе Streamlit на КАЖДОЕ обращение печатает красную ошибку
+    «No secrets found» — и она же ломает set_page_config, потому что
+    считается первой командой страницы.
+    """
+    for folder in (Path.home() / ".streamlit", Path.cwd() / ".streamlit", BASE / ".streamlit"):
+        if (folder / "secrets.toml").exists():
+            return st.secrets
+    return None
+
+
+def load_config() -> dict:
+    """
+    Локально — config.yaml. В облаке — Streamlit Secrets (файла там нет).
+    Секреты имеют приоритет, чтобы на сервере не держать пароли в репозитории.
+    """
+    raw = None
+    sec = _secrets()
+    if sec is not None:
+        try:
+            if "config" in sec:
+                raw = dict(sec["config"])
+        except Exception:                                 # noqa: BLE001
+            raw = None
+    if raw is None:
+        with open(CFG_PATH, "r", encoding="utf-8") as f:
+            raw = yaml.safe_load(f)
+    return u.resolve_config(raw)
+
+
+def google_client():
+    """Клиент Google: из секретов (облако) или из файла ключа (локально)."""
+    import gspread
+
+    sec = _secrets()
+    if sec is not None:
+        try:
+            if "gcp_service_account" in sec:
+                return gspread.service_account_from_dict(dict(sec["gcp_service_account"]))
+        except Exception:                                 # noqa: BLE001
+            pass
+
+    creds = Path(CFG["credentials_file"])
+    if not creds.is_absolute():
+        creds = BASE / creds
+    if not creds.exists():
+        raise FileNotFoundError(
+            f"Не найден файл ключа сервисного аккаунта: {creds}\n"
+            "Положите credentials.json рядом с app.py или укажите полный путь "
+            "в config.yaml → credentials_file."
+        )
+    return gspread.service_account(filename=str(creds))
+
+
+try:
+    CFG = load_config()
+except FileNotFoundError:
+    st.error(f"Не найден файл настроек: {CFG_PATH}")
+    st.info("Скопируйте config.yaml.example в config.yaml и заполните два поля: "
+            "spreadsheet_id и credentials_file.")
+    st.stop()
+except u.ConfigError as exc:
+    st.error("Проблема с config.yaml")
+    st.code(str(exc), language="text")
+    st.stop()
+except Exception as exc:                                  # noqa: BLE001
+    st.error(f"Ошибка чтения config.yaml: {exc}")
+    st.stop()
+
+COLS: dict = dict(CFG["columns"])
+D_DATE = D_TOTAL = D_CASH = D_CARD = D_SRC = D_OID = D_DISH = D_QTY = D_ISUM = ""
+
+
+def refresh_cols(cols: dict) -> None:
+    """Обновляет глобальные имена колонок (их может поправить автоподбор)."""
+    global COLS, D_DATE, D_TOTAL, D_CASH, D_CARD, D_SRC, D_OID, D_DISH, D_QTY, D_ISUM
+    COLS = dict(cols)
+    D_DATE = COLS["date"]
+    D_TOTAL = COLS["total"]
+    D_CASH = COLS["cash"]
+    D_CARD = COLS["card"]
+    D_SRC = COLS["source"]
+    D_OID = COLS["order_id"]
+    D_DISH = COLS["dish"]
+    D_QTY = COLS["qty"]
+    D_ISUM = COLS["item_sum"]
+
+
+refresh_cols(COLS)
+
+# Название задаётся в config.yaml. Пустое — значит нейтральный заголовок.
+TITLE = str(CFG.get("client_name") or "").strip() or "Дашборд продаж"
+
+# ВАЖНО: page_icon здесь не задаём. Именно он раньше вылезал в сайдбар как "оле".
+st.set_page_config(page_title=TITLE, layout="wide")
+
+WEEKDAYS = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт", 5: "Сб", 6: "Вс"}
+
+
+def money(x: float) -> str:
+    return f"{x:,.0f} ₽".replace(",", " ")
+
+
+# --------------------------------------------------------------------------- #
+#  Авторизация
+# --------------------------------------------------------------------------- #
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+
+if not st.session_state.logged_in:
+    st.markdown(f"<h1 style='text-align:center'>{TITLE}</h1>", unsafe_allow_html=True)
+    _, mid, _ = st.columns([1, 2, 1])
+    with mid:
+        user = st.text_input("Логин")
+        pwd = st.text_input("Пароль", type="password")
+        if st.button("Войти", type="primary", use_container_width=True):
+            if user == CFG["login"] and pwd == CFG["password"]:
+                st.session_state.logged_in = True
+                st.rerun()
+            else:
+                st.error("Неверный логин или пароль")
+    st.stop()
+
+
+# --------------------------------------------------------------------------- #
+#  Загрузка данных
+# --------------------------------------------------------------------------- #
+def _read_sheet(sh, title: str) -> pd.DataFrame:
+    """
+    Читаем ТОЛЬКО get_all_values().
+
+    get_all_records() прогоняет значения через numericise и трактует запятую как
+    разделитель тысяч: ячейка «899,1» превращается в 8991 — сумма вырастает в 10 раз.
+    Сырые строки разбирает наш parse_money, который запятую понимает правильно.
+    """
+    values = sh.worksheet(title).get_all_values()
+    if not values:
+        return pd.DataFrame()
+    headers = [str(c).strip() for c in values[0]]
+    return pd.DataFrame(values[1:], columns=headers)
+
+
+def fetch_raw() -> tuple[pd.DataFrame, pd.DataFrame]:
+    import gspread
+
+    sheet_orders = CFG["sheets"].get("orders")
+    sheet_items = CFG["sheets"].get("items")
+    if not sheet_orders:
+        raise ValueError("В настройках не указан лист с заказами (sheets.orders).")
+
+    gc = google_client()
+    sh = gc.open_by_key(CFG["spreadsheet_id"])
+
+    try:
+        orders_raw = _read_sheet(sh, sheet_orders)
+    except gspread.WorksheetNotFound:
+        raise ValueError(
+            f"Лист «{sheet_orders}» не найден. Есть листы: {[w.title for w in sh.worksheets()]}"
+        ) from None
+    if orders_raw.empty:
+        raise ValueError(f"Лист «{sheet_orders}» пуст")
+
+    if not sheet_items:
+        items_raw = pd.DataFrame(columns=list(orders_raw.columns))
+    else:
+        try:
+            items_raw = _read_sheet(sh, sheet_items)
+        except gspread.WorksheetNotFound:
+            raise ValueError(
+                f"Лист «{sheet_items}» не найден. Есть листы: {[w.title for w in sh.worksheets()]}"
+            ) from None
+    return orders_raw, items_raw
+
+
+def do_load() -> None:
+    """Читает таблицу, чистит и складывает результат в session_state."""
+    with st.spinner("Читаю Google Sheets…"):
+        orders_raw, items_raw = fetch_raw()
+        cols, notes = u.auto_map_columns(orders_raw, items_raw, COLS)
+        orders, o_info = u.prepare_orders(orders_raw, cols)
+        items, i_info = u.prepare_items(items_raw, cols)
+        items, dates_note = u.attach_dates_from_orders(items, orders, cols)
+        if dates_note:
+            i_info["dates_note"] = dates_note
+            i_info["has_date"] = cols["date"] in items.columns
+
+    st.session_state.cols = cols
+    st.session_state.col_notes = notes
+    st.session_state.orders_df = orders
+    st.session_state.items_df = items
+    st.session_state.orders_raw = orders_raw
+    st.session_state.items_raw = items_raw
+    st.session_state.o_info = o_info
+    st.session_state.i_info = i_info
+    st.session_state.loaded_at = datetime.now()
+    st.session_state.data_loaded = True
+
+
+if not st.session_state.get("data_loaded"):
+    try:
+        do_load()
+    except Exception as exc:                              # noqa: BLE001
+        st.error(f"Ошибка загрузки данных: {exc}")
+        with st.expander("Подробности"):
+            st.exception(exc)
+        st.stop()
+
+if st.session_state.get("cols"):
+    refresh_cols(st.session_state["cols"])
+
+orders: pd.DataFrame = st.session_state.orders_df
+items: pd.DataFrame = st.session_state.items_df
+orders_raw: pd.DataFrame = st.session_state.orders_raw
+items_raw: pd.DataFrame = st.session_state.items_raw
+O_INFO: dict = st.session_state.o_info
+I_INFO: dict = st.session_state.i_info
+COL_NOTES: list[str] = st.session_state.get("col_notes") or []
+
+# --------------------------------------------------------------------------- #
+#  Дубли: приложение НЕ должно молча выкидывать крупную сумму.
+#  Показываем её и даём переключатель «как в Excel».
+# --------------------------------------------------------------------------- #
+ORDERS_CLEAN: pd.DataFrame = orders
+DUP_ROWS: pd.DataFrame = O_INFO.get("dup_rows")
+if DUP_ROWS is None:
+    DUP_ROWS = orders.iloc[0:0]
+DUP_SUM = float(O_INFO.get("full_dup_sum", 0.0))
+
+if ORDERS_CLEAN.empty or ORDERS_CLEAN[D_DATE].isna().all():
+    st.error("В таблице нет ни одной распознанной даты. Проверьте колонку "
+             f"«{D_DATE}» — она должна содержать даты, а не текст.")
+    st.stop()
+
+# дубли — копии существующих строк, поэтому диапазон дат от них не меняется
+DATA_MIN: date = ORDERS_CLEAN[D_DATE].min().date()
+DATA_MAX: date = ORDERS_CLEAN[D_DATE].max().date()
+
+
+def _clamp(value: date) -> date:
+    return min(max(value, DATA_MIN), DATA_MAX)
+
+
+MONTH_RU = ["", "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+            "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
+
+PERIODS = pd.period_range(DATA_MIN, DATA_MAX, freq="M")
+MONTH_LABELS = [f"{MONTH_RU[p.month]} {p.year}" for p in PERIODS]
+
+
+def month_index(d: date) -> int:
+    for i, p in enumerate(PERIODS):
+        if p.start_time.date() <= d <= p.end_time.date():
+            return i
+    return 0
+
+
+def set_period(start: date, end: date) -> None:
+    """Колбэк кнопок. Меняет состояние ДО отрисовки виджетов."""
+    st.session_state["d1"] = _clamp(start)
+    st.session_state["d2"] = _clamp(end)
+    st.session_state["month_pick"] = MONTH_LABELS[month_index(st.session_state["d1"])]
+
+
+def pick_month() -> None:
+    """Выбор месяца в списке."""
+    i = MONTH_LABELS.index(st.session_state["month_pick"])
+    p = PERIODS[i]
+    set_period(p.start_time.date(), p.end_time.date())
+
+
+def shift_month(delta: int) -> None:
+    """Кнопки ◀ ▶ — сдвиг на месяц. Никакого скролла календаря не нужно."""
+    i = max(0, min(len(PERIODS) - 1, month_index(st.session_state["d1"]) + delta))
+    p = PERIODS[i]
+    set_period(p.start_time.date(), p.end_time.date())
+
+
+def normalize_period() -> None:
+    """Колбэк календарей: если «С» позже «По» — меняем местами ДО перерисовки."""
+    a, b = st.session_state.get("d1"), st.session_state.get("d2")
+    if isinstance(a, date) and isinstance(b, date) and a > b:
+        st.session_state["d1"], st.session_state["d2"] = b, a
+    if "month_pick" in st.session_state:
+        st.session_state["month_pick"] = MONTH_LABELS[month_index(st.session_state["d1"])]
+
+
+# Первый запуск сессии: d1/d2 ещё не существуют. Ставим их ДО того,
+# как их прочитает инициализация month_pick (иначе KeyError на первом рендере).
+for _key, _default in (("d1", DATA_MIN), ("d2", DATA_MAX)):
+    _current = st.session_state.get(_key)
+    if not isinstance(_current, date) or _current < DATA_MIN or _current > DATA_MAX:
+        st.session_state[_key] = _default
+
+if "month_pick" not in st.session_state:
+    st.session_state["month_pick"] = MONTH_LABELS[month_index(st.session_state["d1"])]
+
+
+# --------------------------------------------------------------------------- #
+#  Сайдбар
+# --------------------------------------------------------------------------- #
+with st.sidebar:
+    st.title(TITLE)
+    page = st.radio("Раздел", ["Основные показатели", "Источники", "Ассортимент",
+                               "Диагностика", "Фудкост"])
+
+    include_dups = False
+    if len(DUP_ROWS):
+        st.markdown("---")
+        include_dups = st.checkbox(
+            f"Учитывать строки-дубли: {len(DUP_ROWS)} шт на {money(DUP_SUM)}",
+            value=False,
+            help="Это строки, полностью совпадающие с другими по всем колонкам. "
+                 "С выключенным флажком они не входят в расчёт (рекомендуется). "
+                 "Включите, чтобы получить сумму как в сводной Excel.",
+        )
+        orders = (pd.concat([ORDERS_CLEAN, DUP_ROWS], ignore_index=True)
+                  if include_dups else ORDERS_CLEAN)
+    else:
+        orders = ORDERS_CLEAN
+
+    # инициализация d1/d2 уже сделана выше, до month_pick
+
+    st.markdown("---")
+    st.markdown("### Период")
+
+    nav = st.columns([1, 3, 1])
+    nav[0].button("◀", on_click=shift_month, args=(-1,), use_container_width=True,
+                  help="Предыдущий месяц")
+    nav[1].selectbox("Месяц", MONTH_LABELS, key="month_pick",
+                     on_change=pick_month, label_visibility="collapsed")
+    nav[2].button("▶", on_click=shift_month, args=(1,), use_container_width=True,
+                  help="Следующий месяц")
+
+    r1 = st.columns(3)
+    r1[0].button("7 дней", on_click=set_period, args=(DATA_MAX - timedelta(days=6), DATA_MAX),
+                 use_container_width=True)
+    r1[1].button("30 дней", on_click=set_period, args=(DATA_MAX - timedelta(days=29), DATA_MAX),
+                 use_container_width=True)
+    r1[2].button("Всё", on_click=set_period, args=(DATA_MIN, DATA_MAX), use_container_width=True)
+
+    start_d, end_d = st.session_state["d1"], st.session_state["d2"]
+    st.info(f"Данные за: {start_d:%d.%m.%Y} — {end_d:%d.%m.%Y}")
+
+    with st.expander("Точные даты"):
+        st.caption("Если нужен кусок месяца, а не месяц целиком.")
+        st.date_input("С", key="d1", min_value=DATA_MIN, max_value=DATA_MAX,
+                      on_change=normalize_period)
+        st.date_input("По", key="d2", min_value=DATA_MIN, max_value=DATA_MAX,
+                      on_change=normalize_period)
+
+    start_d, end_d = st.session_state["d1"], st.session_state["d2"]
+
+    st.caption(
+        f"Заказы: {O_INFO['rows_raw']} → {O_INFO['rows_after']} "
+        f"(полных дублей: {O_INFO.get('full_dup_rows', 0)})"
+    )
+    st.caption(
+        f"Позиции: {I_INFO['rows_raw']} → {I_INFO['rows_after']} "
+        f"(полных дублей: {I_INFO.get('full_dup_rows', 0)})"
+    )
+    if O_INFO.get("order_id_dropped_sum", 0) > 0:
+        st.warning(
+            f"Повторяющиеся номера заказов: {O_INFO['order_id_conflict_rows']} строк "
+            f"на {money(O_INFO['order_id_dropped_sum'])}. НЕ удалены — смотрите «Диагностику»."
+        )
+    if any("НЕ найдена" in n for n in COL_NOTES):
+        st.error("Какие-то колонки не найдены — часть цифр будет нулевой. "
+                 "Смотрите «Диагностика» → «Конфиг и колонки».")
+
+    st.markdown("---")
+    if st.button("Обновить данные", use_container_width=True):
+        st.session_state.data_loaded = False
+        for k in ("orders_df", "items_df", "orders_raw", "items_raw", "o_info", "i_info"):
+            st.session_state.pop(k, None)
+        st.rerun()
+
+    if st.button("Выйти", use_container_width=True):
+        # не трогаем ключи виджетов (d1/d2) — Streamlit это запрещает после отрисовки
+        st.session_state.logged_in = False
+        st.session_state.data_loaded = False
+        st.rerun()
+
+    with st.expander("Отладка"):
+        st.caption("Сверьте это с файлом, который правите.")
+        st.code(f"config: {CFG_PATH}")
+        st.code(f"файл: {__file__}")
+        st.code(f"изменён: {datetime.fromtimestamp(os.path.getmtime(__file__)):%d.%m.%Y %H:%M:%S}")
+        st.code(f"md5: {hashlib.md5(Path(__file__).read_bytes()).hexdigest()[:16]}")
+        st.code(f"streamlit: {st.__version__}")
+        st.code(f"загружено: {st.session_state.loaded_at:%d.%m.%Y %H:%M:%S}")
+
+    st.caption(APP_VERSION)
+
+# --------------------------------------------------------------------------- #
+#  Фильтрация по периоду
+# --------------------------------------------------------------------------- #
+d1, d2 = start_d, end_d
+TS1, TS2 = pd.Timestamp(d1), pd.Timestamp(d2)
+NUM_DAYS = (d2 - d1).days + 1
+
+o_period = orders[orders[D_DATE].between(TS1, TS2)].copy()
+if D_SRC in o_period.columns:
+    o_sales = o_period[o_period[D_SRC] != "списание"]
+    o_write = o_period[o_period[D_SRC] == "списание"]
+else:
+    o_sales, o_write = o_period, o_period.iloc[0:0]
+
+ITEMS_HAVE_DATE = bool(I_INFO.get("has_date", D_DATE in items.columns))
+if ITEMS_HAVE_DATE:
+    i_period = items[items[D_DATE].between(TS1, TS2)].copy()
+else:
+    i_period = items.copy()
+
+# предыдущий период такой же длины — для дельт
+PREV_TS2 = TS1 - pd.Timedelta(days=1)
+PREV_TS1 = PREV_TS2 - pd.Timedelta(days=NUM_DAYS - 1)
+o_prev = orders[orders[D_DATE].between(PREV_TS1, PREV_TS2)]
+if D_SRC in o_prev.columns:
+    o_prev = o_prev[o_prev[D_SRC] != "списание"]
+
+
+def delta(cur: float, prev: float) -> str | None:
+    if not prev:
+        return None
+    return f"{(cur - prev) / abs(prev) * 100:+.1f}% к пред. периоду"
+
+
+# --------------------------------------------------------------------------- #
+#  Страницы
+# --------------------------------------------------------------------------- #
+def page_overview() -> None:
+    st.header("Основные показатели")
+    st.caption(f"Период: {d1:%d.%m.%Y} — {d2:%d.%m.%Y} · дней: {NUM_DAYS} · "
+               f"пересчитано {datetime.now():%H:%M:%S}")
+
+    rev = float(o_sales[D_TOTAL].sum())
+    cnt = int(o_sales[D_OID].nunique()) if D_OID in o_sales else len(o_sales)
+    avg = rev / cnt if cnt else 0.0
+    woff = float(o_write[D_TOTAL].sum()) if len(o_write) else 0.0
+    cash = float(o_sales[D_CASH].sum()) if D_CASH in o_sales else 0.0
+    card = float(o_sales[D_CARD].sum()) if D_CARD in o_sales else 0.0
+
+    prev_rev = float(o_prev[D_TOTAL].sum())
+    prev_cnt = int(o_prev[D_OID].nunique()) if D_OID in o_prev else len(o_prev)
+    prev_avg = prev_rev / prev_cnt if prev_cnt else 0.0
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Выручка", money(rev), delta(rev, prev_rev))
+    c2.metric("Заказы", f"{cnt:,}".replace(",", " "), delta(cnt, prev_cnt))
+    c3.metric("Средний чек", money(avg), delta(avg, prev_avg))
+    c4.metric("Списания", money(woff), delta_color="inverse")
+    st.markdown("---")
+
+    # --- выручка по дням (со всеми днями, включая нулевые) ------------------
+    daily = (o_sales.groupby(o_sales[D_DATE].dt.date)[D_TOTAL].sum()
+             .reindex(pd.date_range(d1, d2, freq="D").date, fill_value=0.0)
+             .reset_index())
+    daily.columns = ["Дата", "Сумма"]
+    daily["Подпись"] = [f"{d:%d.%m.%y} ({WEEKDAYS[d.weekday()]})" for d in daily["Дата"]]
+    daily["Цвет"] = ["#FF5252" if d.weekday() >= 5 else "#4CAF50" for d in daily["Дата"]]
+
+    fig = go.Figure(go.Bar(
+        x=daily["Подпись"], y=daily["Сумма"], text=[money(v) for v in daily["Сумма"]],
+        textposition="outside", marker_color=daily["Цвет"],
+        hovertemplate="Дата: %{x}<br>Выручка: %{y:,.0f} ₽<extra></extra>",
+    ))
+    fig.update_layout(title="Выручка по дням", xaxis_tickangle=45, hovermode="x unified",
+                      yaxis_title="Сумма", yaxis_tickformat=",.0f", margin=dict(t=50))
+    st.plotly_chart(fig, use_container_width=True)
+
+    cl, cr = st.columns(2)
+    with cl:
+        if D_SRC in o_sales.columns and len(o_sales):
+            src = o_sales.groupby(D_SRC)[D_TOTAL].sum().reset_index()
+            pie = px.pie(src, values=D_TOTAL, names=D_SRC, hole=0.4, title="Источники")
+            pie.update_traces(hovertemplate="%{label}: %{value:,.0f} ₽ (%{percent})<extra></extra>")
+            st.plotly_chart(pie, use_container_width=True)
+    with cr:
+        # Только фактически зафиксированные оплаты. «Не оплачено» не показываем:
+        # часть оплат проходит вне СБИС (сайт, агрегаторы) — это норма, а не долг.
+        pay = pd.DataFrame({"Тип": ["Наличные", "Карта"], "Сумма": [cash, card]})
+        pay = pay[pay["Сумма"] > 0]
+        if len(pay):
+            pie2 = px.pie(pay, values="Сумма", names="Тип", hole=0.4,
+                          title="Оплаты, зафиксированные в СБИС")
+            pie2.update_traces(hovertemplate="%{label}: %{value:,.0f} ₽ (%{percent})<extra></extra>")
+            st.plotly_chart(pie2, use_container_width=True)
+        else:
+            st.info("Оплаты в СБИС по этому периоду не зафиксированы.")
+
+    # --- среднее по дням недели --------------------------------------------
+    st.markdown("### Среднее по дням недели")
+    all_days = pd.date_range(d1, d2, freq="D")
+    day_counts = {dow: sum(1 for x in all_days if x.weekday() == dow) for dow in range(7)}
+    by_day = (o_sales.assign(_dow=o_sales[D_DATE].dt.dayofweek)
+              .groupby("_dow")[D_TOTAL].sum().reindex(range(7), fill_value=0.0))
+    by_day = pd.DataFrame({
+        "День": [WEEKDAYS[i] for i in range(7)],
+        "Сумма": by_day.values,
+        "Дней": [day_counts[i] for i in range(7)],
+    })
+    by_day["Среднее"] = (by_day["Сумма"] /
+                         by_day["Дней"].astype(float).replace(0.0, float("nan"))).fillna(0.0)
+    fig_day = go.Figure(go.Bar(
+        x=by_day["День"], y=by_day["Среднее"], text=[money(v) for v in by_day["Среднее"]],
+        textposition="outside", marker_color="#2196F3",
+        hovertemplate="%{x}: %{y:,.0f} ₽<extra></extra>",
+    ))
+    fig_day.update_layout(title="Средняя выручка по дням недели", yaxis_title="Сумма",
+                          yaxis_tickformat=",.0f", hovermode="x unified")
+    st.plotly_chart(fig_day, use_container_width=True)
+
+    # --- среднее по часам ---------------------------------------------------
+    if "Открыт" in o_sales.columns and len(o_sales):
+        st.markdown("### Среднее по времени суток")
+        hours = u.parse_dates(o_sales["Открыт"], normalize=False).dt.hour
+        by_hour = (o_sales.assign(_h=hours).dropna(subset=["_h"])
+                   .groupby("_h")[D_TOTAL].sum().reindex(range(24), fill_value=0.0))
+        by_hour = pd.DataFrame({"Час": by_hour.index, "Среднее": by_hour.values / NUM_DAYS})
+        fig_hour = go.Figure(go.Bar(
+            x=by_hour["Час"], y=by_hour["Среднее"], text=[money(v) for v in by_hour["Среднее"]],
+            textposition="outside", marker_color="#FF9800",
+            hovertemplate="%{x}:00 — %{y:,.0f} ₽<extra></extra>",
+        ))
+        fig_hour.update_layout(title="Средняя выручка по часам", xaxis_title="Час",
+                               yaxis_title="Сумма", yaxis_tickformat=",.0f",
+                               hovermode="x unified")
+        st.plotly_chart(fig_hour, use_container_width=True)
+
+
+def page_sources() -> None:
+    st.header("Источники")
+    if D_SRC not in o_sales.columns:
+        st.info(f"В таблице нет колонки «{D_SRC}».")
+        return
+    by = (o_sales.groupby(D_SRC)
+          .agg(Заказы=(D_OID, "nunique"), Выручка=(D_TOTAL, "sum"))
+          .reset_index())
+    by["Средний чек"] = (by["Выручка"] /
+                         by["Заказы"].astype(float).replace(0.0, float("nan")))
+    by["Доля"] = by["Выручка"] / by["Выручка"].sum() if by["Выручка"].sum() else 0
+    st.dataframe(
+        by.sort_values("Выручка", ascending=False)
+          .style.format({"Выручка": "{:,.0f}", "Средний чек": "{:,.0f}", "Доля": "{:.1%}"}),
+        use_container_width=True,
+    )
+
+
+def page_assortment() -> None:
+    st.header("Ассортимент")
+    if I_INFO.get("dates_note"):
+        st.info(I_INFO["dates_note"])
+    if not ITEMS_HAVE_DATE:
+        st.warning(
+            f"В листе позиций нет колонки «{D_DATE}», а связать позиции с заказами "
+            f"по «{D_OID}» не удалось — период применить нельзя, показаны все данные. "
+            "Поэтому суммы за месяц и за всё время смешаны."
+        )
+
+    # годится ли колонка «Сумма позиции» — проверяем ниже, по итогам за период
+    chk = u.items_check(orders, items, COLS)
+
+    df = i_period.copy()
+    before = len(df)
+    dropped = 0
+    if st.checkbox("Схлопнуть строки «заказ + блюдо»", value=False,
+                   help="Включайте, только если уверены, что в заказе не может быть "
+                        "двух строк одного блюда. Иначе потеряете реальные порции."):
+        df = df.drop_duplicates(subset=[D_OID, D_DISH], keep="first")
+        dropped = before - len(df)
+
+    by = (df.groupby(D_DISH)
+          .agg(**{"Кол-во": (D_QTY, "sum"), "Выручка": (D_ISUM, "sum")})
+          .reset_index())
+    by["Среднее кол-во в день"] = by["Кол-во"] / NUM_DAYS
+    by["Средняя выручка в день"] = by["Выручка"] / NUM_DAYS
+    by = by.sort_values("Средняя выручка в день", ascending=False)
+
+    total = pd.DataFrame([{D_DISH: "ИТОГО", "Кол-во": by["Кол-во"].sum(),
+                           "Выручка": by["Выручка"].sum(),
+                           "Среднее кол-во в день": by["Среднее кол-во в день"].sum(),
+                           "Средняя выручка в день": by["Средняя выручка в день"].sum()}])
+    shown = pd.concat([total, by], ignore_index=True)
+
+    # Главный критерий — итоги за ОДИН и тот же период. Он не зависит от того,
+    # с какой стороны сравнивать, и виден в двух цифрах на экране.
+    period_items = float(by["Выручка"].sum())
+    period_orders = float(o_sales[D_TOTAL].sum())
+    ratio = period_items / period_orders if period_orders else 0.0
+    inflated = period_orders > 0 and ratio > 1.3
+    thinned = period_orders > 0 and ratio < 0.7
+    bad = inflated or thinned
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Блюд в таблице", f"{len(by)}")
+    c2.metric("Сумма позиций", "не считается" if bad else money(period_items))
+    c3.metric("Выручка по заказам", money(period_orders))
+
+    if bad:
+        if inflated:
+            rows_duplicated = (chk.get("ok") and 0.9 <= chk["median"] <= 1.1
+                               and chk["share_ok"] < 0.8)
+            if rows_duplicated:
+                st.error(
+                    f"**Строки позиций в таблице задвоены.**\n\n"
+                    f"У большинства заказов сумма позиций совпадает с суммой заказа "
+                    f"(типичное отношение {chk['median']:.2f}), но если сложить все позиции, "
+                    f"получается в {ratio:.1f} раза больше выручки "
+                    f"({money(period_items)} против {money(period_orders)}). Значит у части "
+                    "заказов одни и те же строки записаны несколько раз.\n\n"
+                    "Абсолютные рубли по блюдам поэтому не считаю — ниже показаны **доли**, "
+                    "пересчитанные от сумм заказов."
+                )
+            else:
+                st.error(
+                    f"**Колонка «{D_ISUM}» заполнена неверно.** Сумма позиций в {ratio:.1f} раза "
+                    f"больше выручки ({money(period_items)} против {money(period_orders)}). "
+                    "В норме это одно и то же число. Значит в колонку пишется не сумма позиции — "
+                    "например, сумма всего заказа в каждой строке. Пока это не исправлено в выгрузке, "
+                    "**выручка по блюдам не считается**, ниже показано только количество."
+                )
+        else:
+            st.error(
+                f"**В листе позиций не хватает данных.** Сумма позиций составляет всего "
+                f"{ratio:.0%} от выручки ({money(period_items)} против {money(period_orders)}). "
+                "Либо в позициях нет части заказов, либо к ним не применился период. "
+                "Выручка по блюдам не считается."
+            )
+        st.markdown("**Первые 3 строки листа позиций — покажите разработчику выгрузки**")
+        st.code(" | ".join(str(c) for c in items_raw.columns))
+        st.dataframe(items_raw.head(3), use_container_width=True)
+        if chk.get("ok"):
+            st.caption(
+                f"Проверка по заказам: типичное отношение «позиции / заказ» = "
+                f"{chk['median']:.2f}, совпало у {chk['share_ok']:.0%} "
+                f"(сверено заказов: {chk['orders']}). Если медиана ≈ 1.0, а сумма "
+                "раздута — значит у части заказов строки позиций записаны несколько раз."
+            )
+        else:
+            st.caption(f"Проверка по заказам не удалась: {chk.get('reason')}")
+        if dropped:
+            st.caption(f"Схлопнуто строк: {dropped}")
+
+        # Абсолютным суммам верить нельзя, а долям — можно: сумма каждого заказа
+        # известна из листа заказов, распределяем её по блюдам.
+        mix = u.dish_mix(i_period, orders, COLS)
+        if len(mix):
+            st.markdown("#### Доли по выручке (пересчитаны от сумм заказов)")
+            st.caption("Сумма каждого заказа взята из листа заказов и распределена по его "
+                       "блюдам пропорционально. Абсолютные рубли не показываю — они завышены.")
+            st.plotly_chart(
+                px.bar(mix.head(15), x="Доля выручки", y=D_DISH, orientation="h",
+                       title="Топ-15 по доле выручки"),
+                use_container_width=True,
+            )
+            st.dataframe(
+                mix.style.format({"Доля выручки": "{:.1%}", "Доля кол-ва": "{:.1%}",
+                                  "Выручка": "{:,.0f}"}),
+                use_container_width=True,
+            )
+        return
+
+    if dropped:
+        st.caption(f"Схлопнуто строк: {dropped}")
+    if 0.85 < ratio <= 1.3 or 0.7 <= ratio < 0.85:
+        st.warning(f"Сумма позиций относится к выручке как {ratio:.2f} — близко, но не 1.0. "
+                   "Проверьте «Диагностику».")
+
+    cl, cr = st.columns(2)
+    with cl:
+        st.plotly_chart(px.bar(by.head(15), x="Средняя выручка в день", y=D_DISH,
+                               orientation="h", title="Топ-15 по выручке в день"),
+                        use_container_width=True)
+    with cr:
+        st.plotly_chart(px.bar(by.sort_values("Среднее кол-во в день", ascending=False).head(15),
+                               x="Среднее кол-во в день", y=D_DISH, orientation="h",
+                               title="Топ-15 по количеству в день"),
+                        use_container_width=True)
+    st.dataframe(shown, use_container_width=True)
+
+
+def page_diagnostics() -> None:
+    st.header("Диагностика")
+    st.caption("Здесь видно, куда уходят строки и рубли. Если цифры не сходятся — "
+               "сначала сюда, потом в код.")
+
+    with st.expander("Конфиг и колонки", expanded=bool(COL_NOTES)):
+        st.code(f"config: {CFG_PATH}")
+        st.code(f"таблица: {CFG['spreadsheet_id']}")
+        st.code(f"ключ: {CFG['credentials_file']}")
+        st.code(f"листы: заказы = {CFG['sheets'].get('orders')}, позиции = {CFG['sheets'].get('items')}")
+        mapping = pd.DataFrame([
+            {"Роль": key,
+             "Колонка в таблице": COLS[key],
+             "В конфиге было": CFG.get("found_as", {}).get(f"columns.{key}") or "—"}
+            for key in COLS
+        ])
+        st.dataframe(mapping, use_container_width=True)
+        for note in COL_NOTES:
+            if "НЕ найдена" in note:
+                st.error(note)
+            else:
+                st.info(note)
+
+    rec = u.reconcile(orders, o_period, i_period, COLS, d1, d2)
+    st.markdown("#### Сверка за период")
+    st.dataframe(rec.style.format({"Сумма ₽": "{:,.2f}"}, na_rep=""), use_container_width=True)
+
+    st.markdown("#### Что было отброшено при загрузке")
+    cols = st.columns(4)
+    cols[0].metric("Строк заказов", f"{O_INFO['rows_raw']} → {O_INFO['rows_after']}")
+    cols[1].metric("Полных дублей заказов", f"{O_INFO.get('full_dup_rows', 0)}",
+                   f"−{money(O_INFO.get('full_dup_sum', 0))}", delta_color="inverse")
+    cols[2].metric("Дат не распознано", f"{O_INFO.get('bad_date_rows', 0)}",
+                   f"{money(O_INFO.get('bad_date_sum', 0))}", delta_color="inverse")
+    cols[3].metric("Строк с «плохой» суммой", f"{O_INFO.get('bad_money_rows', 0)}",
+                   delta_color="inverse")
+
+    cols = st.columns(4)
+    cols[0].metric("Строк позиций", f"{I_INFO['rows_raw']} → {I_INFO['rows_after']}")
+    cols[1].metric("Полных дублей позиций", f"{I_INFO.get('full_dup_rows', 0)}",
+                   f"−{money(I_INFO.get('full_dup_sum', 0))}", delta_color="inverse")
+    cols[2].metric("Сумма позиций после чистки", money(I_INFO.get("items_total", 0)))
+    cols[3].metric("Сумма заказов после чистки", money(O_INFO.get("revenue_total", 0)))
+
+    if O_INFO.get("order_id_dropped_sum", 0) > 0:
+        st.error(
+            f"**Найдена вероятная причина недостачи.** {O_INFO['order_id_conflict_rows']} строк "
+            f"имеют повторяющийся номер заказа, в них {money(O_INFO['order_id_conflict_sum'])}. "
+            f"Старый код `drop_duplicates(subset=[order_id], keep='first')` удалял лишние "
+            f"и терял **{money(O_INFO['order_id_dropped_sum'])}**. Сейчас они сохранены."
+        )
+
+    st.markdown("#### Сходится ли «Сумма позиции» с суммой заказа")
+    chk = u.items_check(orders, items, COLS)
+    if not chk.get("ok"):
+        st.info(f"Проверить нельзя: {chk.get('reason')}")
+    else:
+        c1, c2 = st.columns(2)
+        c1.metric("Заказов сверено", f"{chk['orders']}")
+        c2.metric("Позиции совпали с заказом", f"{chk['share_ok']:.0%}")
+        st.caption(f"Типичное отношение «сумма позиций / сумма заказа» = {chk['median']:.2f}")
+        if 0.95 <= chk["median"] <= 1.05 and chk["share_ok"] > 0.8:
+            st.success("Колонки в порядке: сумма позиций каждого заказа равна сумме заказа.")
+        else:
+            st.error(
+                f"Сумма позиций не равна сумме заказа: типичное отношение {chk['median']:.2f}. "
+                "Значит в колонку «" + COLS["item_sum"] + "» пишется не то, что нужно "
+                "(например, сумма всего заказа в каждой строке). Это ошибка выгрузки, "
+                "а не дашборда — раздел «Ассортимент» будет завышен."
+            )
+        with st.expander("Худшие 5 заказов"):
+            st.dataframe(chk["worst"].style.format("{:,.2f}"), use_container_width=True)
+
+    st.markdown("#### Правила дедупликации позиций (на сыром листе)")
+    st.caption("Сравните столбец «Сумма после» с выручкой по заказам за тот же период. "
+               "Если какое-то правило даёт ≈ выручку — выгрузка задвоена, и лечится "
+               "именно таким ключом.")
+    try:
+        st.dataframe(u.dedupe_scenarios_raw(items_raw, COLS)
+                     .style.format({"Сумма после": "{:,.2f}"}),
+                     use_container_width=True)
+    except Exception as exc:                              # noqa: BLE001
+        st.warning(f"Не удалось построить правила дедупликации: {exc}")
+
+    st.markdown("#### По месяцам")
+    st.dataframe(u.monthly(orders, COLS).style.format("{:,.0f}", na_rep="—"),
+                 use_container_width=True)
+
+    for title, table in (O_INFO.get("tables") or {}).items():
+        with st.expander(title, expanded=title.startswith("Повторяющиеся")):
+            st.dataframe(table, use_container_width=True)
+    for title, table in (I_INFO.get("tables") or {}).items():
+        with st.expander(title):
+            st.dataframe(table, use_container_width=True)
+
+
+def page_foodcost() -> None:
+    st.header("Фудкост")
+    st.info("Модуль в разработке. Нужны закупочные цены по ингредиентам и техкарты блюд.")
+
+
+PAGES = {
+    "Основные показатели": page_overview,
+    "Источники": page_sources,
+    "Ассортимент": page_assortment,
+    "Диагностика": page_diagnostics,
+    "Фудкост": page_foodcost,
+}
+PAGES[page]()
+
+
