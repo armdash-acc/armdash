@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.14"
+APP_VERSION = "сборка 2026-12-03.17"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -282,12 +282,22 @@ if not st.session_state.logged_in:
     with mid:
         user = st.text_input("Логин")
         pwd = st.text_input("Пароль", type="password")
+        st.caption("Логин и пароль — латиницей, строчными буквами, без пробелов.")
+
+        def _same(a, b) -> bool:
+            """Сравнение без учёта регистра и случайных пробелов по краям."""
+            return str(a).strip().lower() == str(b).strip().lower()
+
         if st.button("Войти", type="primary", use_container_width=True):
-            if user == CFG["login"] and pwd == CFG["password"]:
+            if _same(user, CFG["login"]) and _same(pwd, CFG["password"]):
                 st.session_state.logged_in = True
                 st.rerun()
             else:
                 st.error("Неверный логин или пароль")
+                if str(user).strip().lower() == str(CFG["login"]).strip().lower():
+                    st.caption(f"Логин верный, значит дело в пароле. "
+                               f"Проверьте, что введено ровно {len(str(CFG['password']))} символов "
+                               f"и нет пробела в конце.")
     st.stop()
 
 
@@ -466,10 +476,14 @@ def normalize_period() -> None:
 
 # Первый запуск сессии: d1/d2 ещё не существуют. Ставим их ДО того,
 # как их прочитает инициализация month_pick (иначе KeyError на первом рендере).
+# Если дата вышла за пределы данных — ПОДРЕЗАЕМ её, а не сбрасываем весь диапазон:
+# иначе выбор сентября (01.09) откатывался на весь период.
 for _key, _default in (("d1", DATA_MIN), ("d2", DATA_MAX)):
     _current = st.session_state.get(_key)
-    if not isinstance(_current, date) or _current < DATA_MIN or _current > DATA_MAX:
+    if not isinstance(_current, date):
         st.session_state[_key] = _default
+    else:
+        st.session_state[_key] = _clamp(_current)
 
 if "month_pick" not in st.session_state:
     st.session_state["month_pick"] = MONTH_LABELS[month_index(st.session_state["d1"])]
@@ -657,10 +671,10 @@ def page_overview() -> None:
     with cr:
         # Пять независимых способов. «Прочие» — это не оплата, а остаток:
         # выручка минус всё, что реально зафиксировано.
-        # Яндекс и Ланч — отдельные способы; пока интеграции нет, там нули.
+        # Яндекс и Наланч — отдельные способы; пока интеграции нет, там нули.
         pay_rows: list[tuple[str, float]] = [("Наличные", cash), ("Карта", card)]
 
-        for label in ("Яндекс", "Ланч"):
+        for label in ("Яндекс", "Наланч"):
             col = next((c for c in o_sales.columns
                         if label.lower() in str(c).lower()), None)
             value = float(u.parse_money(o_sales[col]).fillna(0).sum()) if col else 0.0
@@ -691,7 +705,7 @@ def page_overview() -> None:
             f"<tbody>{body}</tbody></table>",
             unsafe_allow_html=True,
         )
-        st.caption("Яндекс и Ланч появятся отдельными строками, когда подключим "
+        st.caption("Яндекс и Наланч появятся отдельными строками, когда подключим "
                    "интеграцию с агрегаторами. «Прочие» — заказы без пробитого чека, "
                    "они добивают сумму до выручки.")
 
