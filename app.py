@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.9"
+APP_VERSION = "сборка 2026-12-03.10"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -231,6 +231,22 @@ except Exception:                                          # noqa: BLE001
 
 def money(x: float) -> str:
     return f"{x:,.0f} ₽".replace(",", " ")
+
+
+def money_str(value) -> str:
+    """Рубли без копеек, с пробелами между разрядами. Прочерк оставляем как есть."""
+    try:
+        return money(float(value))
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def int_str(value) -> str:
+    """Целое с пробелами между разрядами, без дробной части."""
+    try:
+        return f"{float(value):,.0f}".replace(",", " ")
+    except (TypeError, ValueError):
+        return str(value)
 
 
 # --------------------------------------------------------------------------- #
@@ -650,7 +666,7 @@ def page_overview() -> None:
                      f"<td class='num'>{share}</td></tr>")
         st.markdown(
             "<table class='paytable'><thead><tr><th>Способ оплаты</th>"
-            "<th class='num'>Сумма</th><th class='num'>Доля от выручки</th></tr></thead>"
+            "<th class='num'>Сумма, ₽</th><th class='num'>Доля от выручки</th></tr></thead>"
             f"<tbody>{body}</tbody></table>",
             unsafe_allow_html=True,
         )
@@ -745,9 +761,10 @@ def page_sources() -> None:
     st.plotly_chart(fig2, use_container_width=True)
 
     st.markdown("#### Подробно")
-    table = by.copy()
-    table["Выручка"] = table["Выручка"].map(money)
-    table["Средний чек"] = table["Средний чек"].map(money)
+    table = by.rename(columns={"Заказы": "Заказов", "Выручка": "Выручка, ₽",
+                               "Средний чек": "Средний чек, ₽"}).copy()
+    table["Выручка, ₽"] = table["Выручка, ₽"].map(money_str)
+    table["Средний чек, ₽"] = table["Средний чек, ₽"].map(money_str)
     table["Доля"] = table["Доля"].map(lambda v: f"{v:.1%}")
     st.table(table.set_index(D_SRC))
 
@@ -862,9 +879,11 @@ def page_assortment() -> None:
             bar2.update_traces(cliponaxis=False, marker_line_width=0)
             chart_layout(bar2, "Топ-15 по доле выручки", height=460)
             st.plotly_chart(bar2, use_container_width=True)
+            mix_view = mix.rename(columns={"Выручка": "Выручка, ₽"})
+            mix_view["Выручка, ₽"] = [money_str(v) for v in mix_view["Выручка, ₽"]]
             st.dataframe(
-                mix.set_index(D_DISH).style.format(
-                    {"Доля выручки": "{:.1%}", "Доля кол-ва": "{:.1%}", "Выручка": "{:,.0f}"}),
+                mix_view.set_index(D_DISH).style.format(
+                    {"Доля выручки": "{:.1%}", "Доля кол-ва": "{:.1%}"}),
                 use_container_width=True,
             )
         return
@@ -881,7 +900,17 @@ def page_assortment() -> None:
     st.plotly_chart(bar, use_container_width=True)
     st.caption("Сравнение только по выручке. Количество не складываю и не сравниваю: "
                "у весовых блюд оно в килограммах, у остальных в штуках.")
-    st.dataframe(shown.set_index(D_DISH), use_container_width=True)
+    view = shown.rename(columns={
+        "Кол-во": "Кол-во, шт/кг",
+        "Выручка": "Выручка, ₽",
+        "Среднее кол-во в день": "Среднее кол-во в день",
+        "Средняя выручка в день": "Средняя выручка в день, ₽",
+    })
+    view["Кол-во, шт/кг"] = [int_str(v) for v in view["Кол-во, шт/кг"]]
+    view["Выручка, ₽"] = [money_str(v) for v in view["Выручка, ₽"]]
+    view["Среднее кол-во в день"] = [int_str(v) for v in view["Среднее кол-во в день"]]
+    view["Средняя выручка в день, ₽"] = [money_str(v) for v in view["Средняя выручка в день, ₽"]]
+    st.dataframe(view.set_index(D_DISH), use_container_width=True)
 
 
 def page_diagnostics() -> None:
