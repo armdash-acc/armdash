@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.13"
+APP_VERSION = "сборка 2026-12-03.14"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -939,13 +939,13 @@ def page_assortment() -> None:
     rows = []
     for _, r in by.iterrows():
         share = float(r["Выручка"]) / total_rev
-        rows.append(([str(r[D_DISH]), int_str(r["Кол-во"]),
-                      str(units.get(r[D_DISH], "—")), money_str(r["Выручка"]),
+        rows.append(([str(r[D_DISH]), str(units.get(r[D_DISH], "—")),
+                      int_str(r["Кол-во"]), money_str(r["Выручка"]),
                       f"{share:.0%}"], False))
     rows.append((["ИТОГО", "—", "—", money_str(by["Выручка"].sum()), "100%"], True))
 
     st.markdown(
-        html_table([D_DISH, "Кол-во", "Ед.", "Выручка, ₽", "Доля выручки"], rows),
+        html_table([D_DISH, "Ед. изм.", "Кол-во", "Выручка, ₽", "Доля выручки"], rows),
         unsafe_allow_html=True,
     )
 
