@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.5"
+APP_VERSION = "сборка 2026-12-03.6"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -144,6 +144,20 @@ TITLE = str(CFG.get("client_name") or "").strip() or "Дашборд прода�
 
 # ВАЖНО: page_icon здесь не задаём. Именно он раньше вылезал в сайдбар как "оле".
 st.set_page_config(page_title=TITLE, layout="wide")
+
+# Оформление: крупные жирные цифры в карточках и аккуратная таблица оплат.
+st.markdown("""
+<style>
+[data-testid="stMetricValue"] { font-weight: 800; font-size: 2.2rem; }
+[data-testid="stMetricLabel"] { font-size: 1rem; }
+.paytable { width: 100%; border-collapse: collapse; font-size: 1rem; margin-top: 4px; }
+.paytable th { text-align: left; padding: 8px 10px; border-bottom: 2px solid #e6e6e6;
+               color: #555; font-weight: 600; }
+.paytable th.num, .paytable td.num { text-align: right; }
+.paytable td { padding: 8px 10px; border-bottom: 1px solid #f0f0f0; }
+.paytable tr.total td { font-weight: 800; border-top: 2px solid #e6e6e6; border-bottom: none; }
+</style>
+""", unsafe_allow_html=True)
 
 WEEKDAYS = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт", 5: "Сб", 6: "Вс"}
 
@@ -548,15 +562,23 @@ def page_overview() -> None:
         pay["Доля от выручки"] = pay["Сумма"] / rev if rev else 0.0
 
         st.markdown("**Способы оплаты**")
-        st.dataframe(
-            pay.style.format({"Сумма": "{:,.0f}", "Доля от выручки": "{:.1%}"})
-               .apply(lambda s: ["font-weight: 600" if i == len(pay) - 1 else ""
-                                 for i in range(len(pay))], axis=0),
-            use_container_width=True, hide_index=True,
+        body = ""
+        for i, row in pay.iterrows():
+            cls = " class='total'" if i == len(pay) - 1 else ""
+            amount = f"{row['Сумма']:,.0f}".replace(",", " ")
+            share = f"{row['Доля от выручки']:.1%}"
+            body += (f"<tr{cls}><td>{row['Способ оплаты']}</td>"
+                     f"<td class='num'>{amount} ₽</td>"
+                     f"<td class='num'>{share}</td></tr>")
+        st.markdown(
+            "<table class='paytable'><thead><tr><th>Способ оплаты</th>"
+            "<th class='num'>Сумма</th><th class='num'>Доля от выручки</th></tr></thead>"
+            f"<tbody>{body}</tbody></table>",
+            unsafe_allow_html=True,
         )
-        if not any(label in o_sales.columns for label in ("Яндекс", "Ланч")):
-            st.caption("Яндекс и Ланч появятся отдельными строками, когда подключим "
-                       "интеграцию с агрегаторами.")
+        st.caption("Яндекс и Ланч появятся отдельными строками, когда подключим "
+                   "интеграцию с агрегаторами. «Прочие» — заказы без пробитого чека, "
+                   "они добивают сумму до выручки.")
 
     # --- среднее по дням недели --------------------------------------------
     st.markdown("### Среднее по дням недели")
@@ -603,17 +625,51 @@ def page_sources() -> None:
     if D_SRC not in o_sales.columns:
         st.info(f"В таблице нет колонки «{D_SRC}».")
         return
+
     by = (o_sales.groupby(D_SRC)
           .agg(Заказы=(D_OID, "nunique"), Выручка=(D_TOTAL, "sum"))
           .reset_index())
     by["Средний чек"] = (by["Выручка"] /
                          by["Заказы"].astype(float).replace(0.0, float("nan")))
     by["Доля"] = by["Выручка"] / by["Выручка"].sum() if by["Выручка"].sum() else 0
-    st.dataframe(
-        by.sort_values("Выручка", ascending=False)
-          .style.format({"Выручка": "{:,.0f}", "Средний чек": "{:,.0f}", "Доля": "{:.1%}"}),
-        use_container_width=True,
+    by = by.sort_values("Выручка", ascending=False)
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Выручка", money(float(by["Выручка"].sum())))
+    c2.metric("Заказов", f"{int(by['Заказы'].sum()):,}".replace(",", " "))
+    c3.metric("Источников", f"{len(by)}")
+
+    cl, cr = st.columns(2)
+    with cl:
+        fig = px.bar(
+            by, x=D_SRC, y="Выручка", text=[money(v) for v in by["Выручка"]],
+            title="Выручка по источникам", color=D_SRC,
+        )
+        fig.update_traces(textposition="outside")
+        fig.update_layout(showlegend=False, yaxis_tickformat=",.0f",
+                          margin=dict(t=60, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+    with cr:
+        pie = px.pie(by, values="Выручка", names=D_SRC, hole=0.45,
+                     title="Доли источников")
+        pie.update_traces(hovertemplate="%{label}: %{value:,.0f} ₽ (%{percent})<extra></extra>")
+        st.plotly_chart(pie, use_container_width=True)
+
+    fig2 = px.bar(
+        by, x=D_SRC, y="Заказы", text="Заказы",
+        title="Количество заказов по источникам", color=D_SRC,
     )
+    fig2.update_traces(textposition="outside")
+    fig2.update_layout(showlegend=False, margin=dict(t=60, b=10))
+    st.plotly_chart(fig2, use_container_width=True)
+
+    st.markdown("#### Подробно")
+    table = by.copy()
+    table["Сумма"] = table["Выручка"].map(money)
+    table["Средний чек"] = table["Средний чек"].map(money)
+    table["Доля"] = table["Доля"].map(lambda v: f"{v:.1%}")
+    st.table(table.rename(columns={"Заказы": "Заказов", "Выручка": "Выручка"})
+                   .set_index(D_SRC))
 
 
 def page_assortment() -> None:
@@ -633,9 +689,13 @@ def page_assortment() -> None:
     df = i_period.copy()
     before = len(df)
     dropped = 0
-    if st.checkbox("Схлопнуть строки «заказ + блюдо»", value=False,
-                   help="Включайте, только если уверены, что в заказе не может быть "
-                        "двух строк одного блюда. Иначе потеряете реальные порции."):
+    collapse = st.checkbox("Схлопнуть строки «заказ + блюдо»", value=False,
+                           help="Включайте, только если уверены, что в заказе не может быть "
+                                "двух строк одного блюда. Иначе потеряете реальные порции.")
+    st.caption("Это нужно редко: галочка склеивает повторяющиеся строки одного блюда "
+               "внутри заказа. Если гость может взять две порции одного блюда — "
+               "не включайте, иначе вторая пропадёт из отчёта.")
+    if collapse:
         df = df.drop_duplicates(subset=[D_OID, D_DISH], keep="first")
         dropped = before - len(df)
 
