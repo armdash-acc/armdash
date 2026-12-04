@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-04.1"
+APP_VERSION = "сборка 2026-12-04.2"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -495,7 +495,7 @@ if "month_pick" not in st.session_state:
 with st.sidebar:
     st.title(TITLE)
     page = st.radio("Раздел", ["Основные показатели", "Источники", "Ассортимент",
-                               "Диагностика", "Фудкост"])
+                               "Диагностика", "Фудкост", "Кредиторская задолженность"])
 
     include_dups = False
     if len(DUP_ROWS):
@@ -1073,12 +1073,74 @@ def page_foodcost() -> None:
     st.info("Модуль в разработке. Нужны закупочные цены по ингредиентам и техкарты блюд.")
 
 
+def page_kz() -> None:
+    st.header("Кредиторская задолженность")
+
+    import gspread
+
+    def _money(v):
+        try:
+            return float(u.parse_money(v))
+        except Exception:
+            return 0.0
+
+    gc = google_client()
+    sh = gc.open_by_key(CFG["spreadsheet_id"])
+
+    # сводка по контрагентам
+    try:
+        summ = _read_sheet(sh, "Кредиторская задолженность")
+    except gspread.WorksheetNotFound:
+        st.info("Лист «Кредиторская задолженность» не найден. Данные пока не загружены.")
+        return
+
+    debts = []
+    for _, r in summ.iterrows():
+        name = str(r.iloc[0]).strip()
+        if not name or name.lower() == "итого":
+            continue
+        debts.append((name, _money(r.iloc[3])))
+
+    if not debts:
+        st.info("В листе «Кредиторская задолженность» нет данных.")
+        return
+
+    cols = st.columns(len(debts))
+    total = 0.0
+    for i, (name, debt) in enumerate(debts):
+        total += debt
+        cols[i].metric(name, money(debt))
+    st.metric("Итого задолженность", money(total))
+
+    # неоплаченные поставки
+    try:
+        unpaid = _read_sheet(sh, "Неоплаченные поставки")
+    except gspread.WorksheetNotFound:
+        st.info("Лист «Неоплаченные поставки» не найден.")
+        return
+
+    st.markdown("---")
+    st.markdown("### Неоплаченные поставки (Продмаркет)")
+    if unpaid.empty:
+        st.write("Неоплаченных поставок нет.")
+        return
+
+    view = unpaid.copy()
+    view.columns = [str(c).strip() for c in view.columns]
+    sumcol = view.columns[-1]
+    view[sumcol] = [money(_money(v)) for v in view[sumcol]]
+    st.dataframe(view, use_container_width=True, hide_index=True)
+    st.caption("Оплаты закрывают самые старые поставки (FIFO). "
+               "В списке — последние неоплаченные поставки Продмаркета.")
+
+
 PAGES = {
     "Основные показатели": page_overview,
     "Источники": page_sources,
     "Ассортимент": page_assortment,
     "Диагностика": page_diagnostics,
     "Фудкост": page_foodcost,
+    "Кредиторская задолженность": page_kz,
 }
 PAGES[page]()
 
