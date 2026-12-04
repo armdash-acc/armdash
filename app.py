@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-03.17"
+APP_VERSION = "сборка 2026-12-04.1"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -519,12 +519,20 @@ with st.sidebar:
 
     st.selectbox("Месяц", MONTH_OPTIONS, key="month_pick", on_change=pick_month)
 
-    r1 = st.columns(3)
-    r1[0].button("7 дней", on_click=set_period, args=(DATA_MAX - timedelta(days=6), DATA_MAX),
+    # «Вчера» — последний день с данными (вчера или ближайший прошедший)
+    yesterday = min(DATA_MAX, max(DATA_MIN, date.today() - timedelta(days=1)))
+
+    r1 = st.columns(2)
+    r1[0].button("Вчера", on_click=set_period, args=(yesterday, yesterday),
+                 use_container_width=True, type="primary")
+    r1[1].button("Всё", on_click=set_period, args=(DATA_MIN, DATA_MAX),
                  use_container_width=True)
-    r1[1].button("30 дней", on_click=set_period, args=(DATA_MAX - timedelta(days=29), DATA_MAX),
+
+    r2 = st.columns(2)
+    r2[0].button("7 дней", on_click=set_period, args=(DATA_MAX - timedelta(days=6), DATA_MAX),
                  use_container_width=True)
-    r1[2].button("Всё", on_click=set_period, args=(DATA_MIN, DATA_MAX), use_container_width=True)
+    r2[1].button("30 дней", on_click=set_period, args=(DATA_MAX - timedelta(days=29), DATA_MAX),
+                 use_container_width=True)
 
     start_d, end_d = st.session_state["d1"], st.session_state["d2"]
     st.info(f"Данные за: {start_d:%d.%m.%Y} — {end_d:%d.%m.%Y}")
