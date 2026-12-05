@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-04.3"
+APP_VERSION = "сборка 2026-12-05.1"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -1126,24 +1126,24 @@ def page_kz() -> None:
 
     # неоплаченные поставки
     try:
-        unpaid = _read_sheet(sh, "Неоплаченные поставки")
+        supply = _read_sheet(sh, "Поставки Продмаркет")
     except gspread.WorksheetNotFound:
-        st.info("Лист «Неоплаченные поставки» не найден.")
+        st.info("Лист «Поставки Продмаркет» не найден.")
         return
 
     st.markdown("---")
-    st.markdown("### Неоплаченные поставки (Продмаркет)")
-    if unpaid.empty:
+    st.markdown("### Поставки Продмаркета (неоплаченные)")
+    if supply.empty:
         st.write("Неоплаченных поставок нет.")
         return
 
-    view = unpaid.copy()
+    view = supply.copy()
     view.columns = [str(c).strip() for c in view.columns]
-    sumcol = view.columns[-1]
-    view[sumcol] = [money(_money(v)) for v in view[sumcol]]
+    for c in view.columns[1:]:
+        view[c] = [money(_money(v)) for v in view[c]]
     st.dataframe(view, use_container_width=True, hide_index=True)
-    st.caption("Оплаты закрывают самые старые поставки (FIFO). "
-               "В списке — последние неоплаченные поставки Продмаркета.")
+    st.caption("«Сумма поставки» — полная сумма, «Остаток» — сколько ещё должны. "
+               "Частично оплаченные поставки видны по разнице.")
 
 
 PAGES = {
