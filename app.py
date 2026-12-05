@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-04.2"
+APP_VERSION = "сборка 2026-12-04.3"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -1077,12 +1077,24 @@ def page_kz() -> None:
     st.header("Кредиторская задолженность")
 
     import gspread
+    import re
 
     def _money(v):
-        try:
-            return float(u.parse_money(v))
-        except Exception:
+        if v in (None, ""):
             return 0.0
+        s = str(v).replace("\u00a0", " ").replace(" ", "").replace("₽", "").replace("р.", "")
+        neg = s.startswith("-") or "(" in str(v)
+        s = re.sub(r"[^\d.\-]", "", s.replace(",", "."))
+        if not re.search(r"\d", s):
+            return 0.0
+        parts = s.split(".")
+        if len(parts) > 2:
+            s = "".join(parts[:-1]) + "." + parts[-1]
+        try:
+            val = float(s)
+        except ValueError:
+            return 0.0
+        return -val if neg else val
 
     gc = google_client()
     sh = gc.open_by_key(CFG["spreadsheet_id"])
