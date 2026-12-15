@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-05.1"
+APP_VERSION = "сборка 2026-12-15.1"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -495,7 +495,8 @@ if "month_pick" not in st.session_state:
 with st.sidebar:
     st.title(TITLE)
     page = st.radio("Раздел", ["Основные показатели", "Источники", "Ассортимент",
-                               "Диагностика", "Фудкост", "Кредиторская задолженность"])
+                               "Диагностика", "Фудкост", "Кредиторская задолженность",
+                               "Персонал"])
 
     include_dups = False
     if len(DUP_ROWS):
@@ -1146,6 +1147,117 @@ def page_kz() -> None:
                "Частично оплаченные поставки видны по разнице.")
 
 
+def page_staff() -> None:
+    st.header("Персонал")
+
+    import gspread
+    import re
+    from collections import Counter
+
+    def _money(v):
+        if v in (None, ""):
+            return 0.0
+        s = str(v).replace("\u00a0", " ").replace(" ", "").replace("₽", "").replace("р.", "")
+        neg = s.startswith("-") or "(" in str(v)
+        s = re.sub(r"[^\d.\-]", "", s.replace(",", "."))
+        if not re.search(r"\d", s):
+            return 0.0
+        parts = s.split(".")
+        if len(parts) > 2:
+            s = "".join(parts[:-1]) + "." + parts[-1]
+        try:
+            val = float(s)
+        except ValueError:
+            return 0.0
+        return -val if neg else val
+
+    gc = google_client()
+    sh = gc.open_by_key(CFG["spreadsheet_id"])
+
+    try:
+        emp = _read_sheet(sh, "Сотрудники")
+    except gspread.WorksheetNotFound:
+        st.info("Лист «Сотрудники» не найден. Заполни: Сотрудник | Направление | Стоимость смены.")
+        return
+
+    try:
+        tab = _read_sheet(sh, "Табель")
+    except gspread.WorksheetNotFound:
+        st.info("Лист «Табель» не найден. Заполни его через форму табеля.")
+        return
+
+    rate = {}
+    direction = {}
+    for _, r in emp.iterrows():
+        name = str(r.iloc[0]).strip()
+        if not name:
+            continue
+        rate[name] = _money(r.iloc[2])
+        direction[name] = str(r.iloc[1]).strip() if len(emp.columns) > 1 else ""
+
+    shifts = Counter()
+    dir_shifts = Counter()
+    for _, r in tab.iterrows():
+        name = str(r.iloc[1]).strip() if len(tab.columns) > 1 else ""
+        code = str(r.iloc[2]).strip().upper() if len(tab.columns) > 2 else ""
+        d = str(r.iloc[3]).strip() if len(tab.columns) > 3 else ""
+        if code in ("Р", "P"):
+            shifts[name] += 1
+            dd = d or direction.get(name, "")
+            dir_shifts[dd or "не указано"] += 1
+
+    st.markdown("### ФОТ и смены")
+    if not shifts:
+        st.info("В табеле пока нет рабочих смен (код «Р»). Заполни через форму табеля.")
+        return
+
+    rows = []
+    for name, n in shifts.most_common():
+        r = rate.get(name, 0.0)
+        rows.append([name, direction.get(name, ""), n, r, round(n * r, 2)])
+
+    df = pd.DataFrame(rows, columns=["Сотрудник", "Направление", "Смены", "Стоимость смены, ₽", "ФОТ, ₽"])
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.metric("Итого ФОТ", money(df["ФОТ, ₽"].sum()))
+
+    if dir_shifts:
+        st.markdown("### Смены по направлениям")
+        dd = pd.DataFrame([[k, v] for k, v in dir_shifts.items()], columns=["Направление", "Смены"])
+        st.dataframe(dd, use_container_width=True, hide_index=True)
+
+    # производительность: выручка по направлению ÷ смены
+    def dish_direction(dish):
+        d = str(dish).lower()
+        if any(k in d for k in ("пицц", "пирог", "хлеб", "лаваш", "лепеш", "тесто", "матнакаш", "осет", "шаурм")):
+            return "Тесто"
+        if any(k in d for k in ("люля", "шашлык", "стейк", "ребра", "корейка", "шея", "баранин",
+                                "голень", "крылыш", "филе", "бёдра", "куриц", "колбас", "форель",
+                                "семга", "осётр", "перепёл", "мангал", "гриль", "вырезк", "печень",
+                                "картошка дольк", "сет")):
+            return "Мясо"
+        return "Прочее"
+
+    try:
+        pos = _read_sheet(sh, "Позиции")
+    except gspread.WorksheetNotFound:
+        pos = pd.DataFrame()
+
+    rev = Counter()
+    if not pos.empty and len(pos.columns) > 5:
+        for _, r in pos.iterrows():
+            rev[dish_direction(r.iloc[3])] += _money(r.iloc[5])
+
+    if rev and dir_shifts:
+        st.markdown("### Производительность (выручка ÷ смены)")
+        pr = []
+        for d in ("Мясо", "Тесто"):
+            s = dir_shifts.get(d, 0)
+            r = rev.get(d, 0)
+            pr.append([d, s, round(r, 0), round(r / s, 0) if s else 0])
+        pv = pd.DataFrame(pr, columns=["Направление", "Смены", "Выручка, ₽", "Выручка на смену, ₽"])
+        st.dataframe(pv, use_container_width=True, hide_index=True)
+
+
 PAGES = {
     "Основные показатели": page_overview,
     "Источники": page_sources,
@@ -1153,6 +1265,7 @@ PAGES = {
     "Диагностика": page_diagnostics,
     "Фудкост": page_foodcost,
     "Кредиторская задолженность": page_kz,
+    "Персонал": page_staff,
 }
 PAGES[page]()
 
