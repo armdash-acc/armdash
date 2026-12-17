@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-17.1"
+APP_VERSION = "сборка 2026-12-17.2"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -938,25 +938,26 @@ def page_assortment() -> None:
     st.markdown("#### Выручка по группам")
     st.caption("Группы — как в листе «Прайс». Учитывается текущий период из сайдбара.")
 
-    grp["Подпись"] = grp.apply(
-        lambda r: f"{r['Группа']} — {money(r['Выручка'])} ({r['Доля']:.1%})", axis=1)
-
-    pie_g = px.pie(grp, values="Выручка", names="Подпись", hole=0.35)
+    pie_g = px.pie(grp, values="Выручка", names="Группа", hole=0.35)
     pie_g.update_traces(
-        textinfo="percent",
+        textinfo="label+percent",
         textposition="inside",
-        hovertemplate="%{value:,.0f} ₽ (%{percent:.1%})<extra></extra>",
+        insidetextorientation="horizontal",
+        hovertemplate="%{label}<br>%{value:,.0f} ₽ (%{percent:.1%})<extra></extra>",
     )
     pie_g.update_layout(
         title=dict(text="Выручка по группам", x=0, xanchor="left",
                    font=dict(size=15, color="#1F2937")),
-        height=520,
+        height=560,
         margin=dict(t=64, b=24, l=8, r=8),
-        showlegend=True,
-        legend=dict(orientation="v", x=1.0, y=0.5, xanchor="left",
-                    bgcolor="rgba(0,0,0,0)"),
+        showlegend=False,
     )
     st.plotly_chart(pie_g, use_container_width=True)
+
+    tbl = grp[["Группа", "Выручка", "Доля"]].copy()
+    tbl["Выручка"] = tbl["Выручка"].apply(money_str)
+    tbl["Доля"] = tbl["Доля"].apply(lambda v: f"{v:.1%}")
+    st.dataframe(tbl.rename(columns={"Выручка": "Выручка, ₽"}), use_container_width=True, hide_index=True)
 
     if bad:
         if inflated:
