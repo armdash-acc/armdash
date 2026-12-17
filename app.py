@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-15.1"
+APP_VERSION = "сборка 2026-12-16.1"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -871,6 +871,74 @@ def page_assortment() -> None:
     c2.metric("Сумма позиций", "не считается" if bad else money(period_items))
     c3.metric("Выручка по заказам", money(period_orders))
 
+    # --- Выручка по группам (категории из листа «Прайс») ---
+    def _dish_groups() -> dict:
+        gmap = {}
+        try:
+            pr = _read_sheet(sh, "Прайс")
+            cur = ""
+            for _, r in pr.iterrows():
+                nm = str(r.iloc[0]).strip() if len(pr.columns) > 0 else ""
+                old = str(r.iloc[1]).strip() if len(pr.columns) > 1 else ""
+                unit = str(r.iloc[2]).strip() if len(pr.columns) > 2 else ""
+                price = str(r.iloc[6]).strip() if len(pr.columns) > 6 else ""
+                if nm and not unit and not price:
+                    cur = nm
+                elif nm:
+                    gmap[nm.lower()] = cur
+                    if old:
+                        gmap[old.lower()] = cur
+        except Exception:
+            pass
+        try:
+            sop = _read_sheet(sh, "Сопоставление названий")
+            for _, r in sop.iterrows():
+                canon = str(r.iloc[0]).strip().lower() if len(sop.columns) > 0 else ""
+                g = gmap.get(canon)
+                if not g:
+                    continue
+                for ci in (0, 2, 6, 8):
+                    if len(sop.columns) > ci and r.iloc[ci]:
+                        gmap.setdefault(str(r.iloc[ci]).strip().lower(), g)
+        except Exception:
+            pass
+        return gmap
+
+    gmap = _dish_groups()
+
+    def dish_group(dish) -> str:
+        d = str(dish).strip().lower()
+        if d in gmap:
+            return gmap[d]
+        if 'доставк' in d or d == 'услуга': return 'Доставка'
+        if 'пицца' in d: return 'Пицца'
+        if 'люля' in d: return 'Люля-кебаб'
+        if 'пирог' in d or 'осет' in d: return 'Пирог'
+        if 'баранин' in d or 'баран' in d or 'ягнен' in d: return 'Шашлык из баранины'
+        if 'говядин' in d or 'говяд' in d: return 'Шашлык из говядины'
+        if 'куриц' in d or 'курин' in d or 'филе' in d or 'грудк' in d or 'крылыш' in d or 'бёдр' in d or 'бедр' in d: return 'Шашлык из курицы (порционно)'
+        if 'свин' in d or 'ребр' in d or 'корейк' in d or 'вырезк' in d or 'колбас' in d or 'шея' in d or 'карбонат' in d or 'сало' in d: return 'Шашлык из свинины (порционно)'
+        if 'сет' in d: return 'Сеты'
+        if 'картоф' in d or 'картош' in d or 'гарнир' in d or 'овощ' in d or 'рис' in d or 'пюр' in d or 'дольк' in d: return 'Гарниры'
+        if 'соус' in d or 'лук' in d or 'кетчуп' in d or 'майонез' in d: return 'Соусы'
+        if 'хлеб' in d or 'лаваш' in d or 'лепеш' in d or 'матнакаш' in d or 'чиабат' in d: return 'Хлеб'
+        if 'рыба' in d or 'форель' in d or 'семга' in d or 'семг' in d or 'осетр' in d or 'осётр' in d or 'судак' in d or 'скумбри' in d: return 'Рыба'
+        if 'марин' in d: return 'Маринад'
+        if 'морс' in d or 'лимонад' in d or 'напиток' in d or 'сок' in d or 'чай' in d or 'кофе' in d or 'вода' in d or 'коктейл' in d: return 'Готовые блюда'
+        return 'Прочее'
+
+    gdf = df.copy()
+    gdf["_g"] = gdf[D_DISH].map(dish_group)
+    grp = (gdf.groupby("_g")[D_ISUM].sum().reset_index()
+           .rename(columns={"_g": "Группа", D_ISUM: "Выручка"}))
+    grp = grp.sort_values("Выручка", ascending=False)
+    st.markdown("#### Выручка по группам")
+    st.caption("Группы — как в листе «Прайс». Учитывается текущий период из сайдбара.")
+    bar_g = px.bar(grp, x="Выручка", y="Группа", orientation="h")
+    bar_g.update_traces(cliponaxis=False, marker_line_width=0)
+    chart_layout(bar_g, "Выручка по группам", height=460)
+    st.plotly_chart(bar_g, use_container_width=True)
+
     if bad:
         if inflated:
             rows_duplicated = (chk.get("ok") and 0.9 <= chk["median"] <= 1.1
@@ -1195,12 +1263,29 @@ def page_staff() -> None:
         rate[name] = _money(r.iloc[2])
         direction[name] = str(r.iloc[1]).strip() if len(emp.columns) > 1 else ""
 
+    # период из общего выбора в сайдбаре
+    d1 = st.session_state.get("d1")
+    d2 = st.session_state.get("d2")
+
+    def _in_period(dt):
+        if d1 is None or d2 is None:
+            return True
+        try:
+            s = str(dt).strip()[:10]
+            dd = datetime.strptime(s, "%Y-%m-%d").date() if "-" in s else datetime.strptime(s, "%d.%m.%Y").date()
+            return d1 <= dd <= d2
+        except Exception:
+            return True
+
     shifts = Counter()
     dir_shifts = Counter()
     for _, r in tab.iterrows():
+        dt = str(r.iloc[0]).strip() if len(tab.columns) > 0 else ""
         name = str(r.iloc[1]).strip() if len(tab.columns) > 1 else ""
         code = str(r.iloc[2]).strip().upper() if len(tab.columns) > 2 else ""
         d = str(r.iloc[3]).strip() if len(tab.columns) > 3 else ""
+        if not _in_period(dt):
+            continue
         if code in ("Р", "P"):
             shifts[name] += 1
             dd = d or direction.get(name, "")
@@ -1211,14 +1296,34 @@ def page_staff() -> None:
         st.info("В табеле пока нет рабочих смен (код «Р»). Заполни через форму табеля.")
         return
 
+    # выплачено (полная зарплата за месяц) из листа «Выплаты»
+    paid = {}
+    try:
+        pay = _read_sheet(sh, "Выплаты")
+        if not pay.empty and len(pay.columns) > 2:
+            for _, r in pay.iterrows():
+                pdt = str(r.iloc[1]).strip() if len(pay.columns) > 1 else ""
+                if not _in_period(pdt):
+                    continue
+                nm = str(r.iloc[0]).strip()
+                paid[nm] = paid.get(nm, 0.0) + _money(r.iloc[2])
+    except gspread.WorksheetNotFound:
+        paid = {}
+
     rows = []
     for name, n in shifts.most_common():
         r = rate.get(name, 0.0)
-        rows.append([name, direction.get(name, ""), n, r, round(n * r, 2)])
+        fot = round(n * r, 2)
+        p = round(paid.get(name, 0.0), 2)
+        rows.append([name, direction.get(name, ""), n, r, fot, p, round(fot - p, 2)])
 
-    df = pd.DataFrame(rows, columns=["Сотрудник", "Направление", "Смены", "Стоимость смены, ₽", "ФОТ, ₽"])
+    df = pd.DataFrame(rows, columns=["Сотрудник", "Направление", "Смены", "Ставка, ₽",
+                                     "Начислено, ₽", "Выплачено, ₽", "Остаток, ₽"])
     st.dataframe(df, use_container_width=True, hide_index=True)
-    st.metric("Итого ФОТ", money(df["ФОТ, ₽"].sum()))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Начислено (ФОТ)", money(df["Начислено, ₽"].sum()))
+    c2.metric("Выплачено", money(df["Выплачено, ₽"].sum()))
+    c3.metric("Остаток (долг)", money(df["Остаток, ₽"].sum()))
 
     if dir_shifts:
         st.markdown("### Смены по направлениям")
@@ -1245,6 +1350,9 @@ def page_staff() -> None:
     rev = Counter()
     if not pos.empty and len(pos.columns) > 5:
         for _, r in pos.iterrows():
+            dt = str(r.iloc[2]).strip() if len(pos.columns) > 2 else ""
+            if not _in_period(dt):
+                continue
             rev[dish_direction(r.iloc[3])] += _money(r.iloc[5])
 
     if rev and dir_shifts:
