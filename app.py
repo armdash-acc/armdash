@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-16.1"
+APP_VERSION = "сборка 2026-12-17.1"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -932,12 +932,31 @@ def page_assortment() -> None:
     grp = (gdf.groupby("_g")[D_ISUM].sum().reset_index()
            .rename(columns={"_g": "Группа", D_ISUM: "Выручка"}))
     grp = grp.sort_values("Выручка", ascending=False)
+    total_g = grp["Выручка"].sum() or 1.0
+    grp["Доля"] = grp["Выручка"] / total_g
+
     st.markdown("#### Выручка по группам")
     st.caption("Группы — как в листе «Прайс». Учитывается текущий период из сайдбара.")
-    bar_g = px.bar(grp, x="Выручка", y="Группа", orientation="h")
-    bar_g.update_traces(cliponaxis=False, marker_line_width=0)
-    chart_layout(bar_g, "Выручка по группам", height=460)
-    st.plotly_chart(bar_g, use_container_width=True)
+
+    grp["Подпись"] = grp.apply(
+        lambda r: f"{r['Группа']} — {money(r['Выручка'])} ({r['Доля']:.1%})", axis=1)
+
+    pie_g = px.pie(grp, values="Выручка", names="Подпись", hole=0.35)
+    pie_g.update_traces(
+        textinfo="percent",
+        textposition="inside",
+        hovertemplate="%{value:,.0f} ₽ (%{percent:.1%})<extra></extra>",
+    )
+    pie_g.update_layout(
+        title=dict(text="Выручка по группам", x=0, xanchor="left",
+                   font=dict(size=15, color="#1F2937")),
+        height=520,
+        margin=dict(t=64, b=24, l=8, r=8),
+        showlegend=True,
+        legend=dict(orientation="v", x=1.0, y=0.5, xanchor="left",
+                    bgcolor="rgba(0,0,0,0)"),
+    )
+    st.plotly_chart(pie_g, use_container_width=True)
 
     if bad:
         if inflated:
