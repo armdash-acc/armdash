@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-17.2"
+APP_VERSION = "сборка 2026-12-21.1"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -1297,6 +1297,21 @@ def page_staff() -> None:
         except Exception:
             return True
 
+    # долг нарастающим итогом: считаем с ноября до конца выбранного периода
+    CUM_START = date(2026, 11, 1)
+
+    def _cum_dt(dt):
+        try:
+            s = str(dt).strip()[:10]
+            dd = datetime.strptime(s, "%Y-%m-%d").date() if "-" in s else datetime.strptime(s, "%d.%m.%Y").date()
+            if dd < CUM_START:
+                return False
+            if d2 is not None and dd > d2:
+                return False
+            return True
+        except Exception:
+            return True
+
     shifts = Counter()
     dir_shifts = Counter()
     for _, r in tab.iterrows():
@@ -1318,32 +1333,47 @@ def page_staff() -> None:
 
     # выплачено (полная зарплата за месяц) из листа «Выплаты»
     paid = {}
+    cum_paid = {}
     try:
         pay = _read_sheet(sh, "Выплаты")
         if not pay.empty and len(pay.columns) > 2:
             for _, r in pay.iterrows():
                 pdt = str(r.iloc[1]).strip() if len(pay.columns) > 1 else ""
-                if not _in_period(pdt):
-                    continue
                 nm = str(r.iloc[0]).strip()
-                paid[nm] = paid.get(nm, 0.0) + _money(r.iloc[2])
+                val = _money(r.iloc[2])
+                if _in_period(pdt):
+                    paid[nm] = paid.get(nm, 0.0) + val
+                if _cum_dt(pdt):
+                    cum_paid[nm] = cum_paid.get(nm, 0.0) + val
     except gspread.WorksheetNotFound:
         paid = {}
+
+    # начислено нарастающим итогом (смены × ставка, с ноября)
+    cum_shifts = Counter()
+    for _, r in tab.iterrows():
+        dt = str(r.iloc[0]).strip() if len(tab.columns) > 0 else ""
+        name = str(r.iloc[1]).strip() if len(tab.columns) > 1 else ""
+        code = str(r.iloc[2]).strip().upper() if len(tab.columns) > 2 else ""
+        if not _cum_dt(dt):
+            continue
+        if code in ("Р", "P"):
+            cum_shifts[name] += 1
 
     rows = []
     for name, n in shifts.most_common():
         r = rate.get(name, 0.0)
         fot = round(n * r, 2)
         p = round(paid.get(name, 0.0), 2)
-        rows.append([name, direction.get(name, ""), n, r, fot, p, round(fot - p, 2)])
+        debt = round(cum_shifts.get(name, 0) * r - cum_paid.get(name, 0.0), 2)
+        rows.append([name, direction.get(name, ""), n, r, fot, p, debt])
 
     df = pd.DataFrame(rows, columns=["Сотрудник", "Направление", "Смены", "Ставка, ₽",
-                                     "Начислено, ₽", "Выплачено, ₽", "Остаток, ₽"])
+                                     "Начислено, ₽", "Выплачено, ₽", "Долг, ₽"])
     st.dataframe(df, use_container_width=True, hide_index=True)
     c1, c2, c3 = st.columns(3)
     c1.metric("Начислено (ФОТ)", money(df["Начислено, ₽"].sum()))
     c2.metric("Выплачено", money(df["Выплачено, ₽"].sum()))
-    c3.metric("Остаток (долг)", money(df["Остаток, ₽"].sum()))
+    c3.metric("Долг (с ноября)", money(df["Долг, ₽"].sum()))
 
     if dir_shifts:
         st.markdown("### Смены по направлениям")
