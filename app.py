@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-23.1"
+APP_VERSION = "сборка 2026-12-23.2"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -1365,6 +1365,18 @@ def page_staff() -> None:
     except gspread.WorksheetNotFound:
         paid = {}
 
+    # должность (кто есть кто)
+    dolzhnost = {
+        "Арман": "администратор", "Карине": "администратор",
+        "Олеся": "доставка", "Женя": "доставка", "ЛЕХА": "доставка", "Леха": "доставка",
+        "Серг": "повар / мясо", "Сергей": "повар / мясо",
+        "Оганес": "повар / мясо", "Стас": "повар / мясо",
+        "Рома": "повар / мясо", "Роман": "повар / мясо",
+        "ЛУС": "повар / тесто", "Лусине": "повар / тесто",
+        "Арус": "повар / тесто",
+        "Мок": "уборщица", "МОК": "уборщица",
+    }
+
     # все сотрудники: у кого есть смены, начислено или выплачено
     all_names = set(shifts) | set(nach) | set(paid) | set(cum_nach) | set(cum_paid)
     rows = []
@@ -1378,9 +1390,10 @@ def page_staff() -> None:
         cp_before = cum_paid.get(name, 0.0) - p      # выплачено до периода
         debt_start = round(cp_before - cn_before, 2)  # долг на начало периода
         debt_end = round(cum_paid.get(name, 0.0) - cum_nach.get(name, 0.0), 2)  # долг на конец
-        rows.append([name, direction.get(name, ""), n, r, debt_start, fot, p, debt_end])
+        rows.append([name, dolzhnost.get(name, ""), direction.get(name, ""),
+                     n, r, debt_start, fot, p, debt_end])
 
-    df = pd.DataFrame(rows, columns=["Сотрудник", "Направление", "Смены", "Ставка, ₽",
+    df = pd.DataFrame(rows, columns=["Сотрудник", "Должность", "Направление", "Смены", "Ставка, ₽",
                                      "Долг на начало, ₽", "Начислено, ₽", "Выплачено, ₽",
                                      "Долг, ₽ (− долг / + переплата)"])
 
@@ -1390,9 +1403,17 @@ def page_staff() -> None:
         except Exception:
             return ""
 
-    st.dataframe(
-        df.style.map(_red_neg, subset=["Долг на начало, ₽", "Долг, ₽ (− долг / + переплата)"]),
-        use_container_width=True, hide_index=True)
+    def _fmt(v):
+        try:
+            return f"{int(round(float(v))):,}".replace(",", " ")
+        except Exception:
+            return v
+
+    num_cols = ["Смены", "Ставка, ₽", "Долг на начало, ₽", "Начислено, ₽", "Выплачено, ₽",
+                "Долг, ₽ (− долг / + переплата)"]
+    styled = df.style.map(_red_neg, subset=["Долг на начало, ₽", "Долг, ₽ (− долг / + переплата)"])
+    styled = styled.format(_fmt, subset=num_cols)
+    st.dataframe(styled, use_container_width=True, hide_index=True)
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Долг на начало", money(df["Долг на начало, ₽"].sum()))
