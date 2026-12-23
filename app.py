@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-21.2"
+APP_VERSION = "сборка 2026-12-23.1"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -1371,18 +1371,34 @@ def page_staff() -> None:
     for name in sorted(all_names, key=lambda x: -cum_nach.get(x, 0.0)):
         r = rate.get(name, 0.0)
         n = shifts.get(name, 0)
-        fot = round(nach.get(name, 0.0), 2)
-        p = round(paid.get(name, 0.0), 2)
-        debt = round(cum_nach.get(name, 0.0) - cum_paid.get(name, 0.0), 2)
-        rows.append([name, direction.get(name, ""), n, r, fot, p, debt])
+        fot = round(nach.get(name, 0.0), 2)          # начислено за период
+        p = round(paid.get(name, 0.0), 2)            # выплачено за период
+        # баланс в знаке «− долг / + переплата» = выплачено − начислено
+        cn_before = cum_nach.get(name, 0.0) - fot    # начислено до периода
+        cp_before = cum_paid.get(name, 0.0) - p      # выплачено до периода
+        debt_start = round(cp_before - cn_before, 2)  # долг на начало периода
+        debt_end = round(cum_paid.get(name, 0.0) - cum_nach.get(name, 0.0), 2)  # долг на конец
+        rows.append([name, direction.get(name, ""), n, r, debt_start, fot, p, debt_end])
 
     df = pd.DataFrame(rows, columns=["Сотрудник", "Направление", "Смены", "Ставка, ₽",
-                                     "Начислено, ₽", "Выплачено, ₽", "Долг, ₽"])
-    st.dataframe(df, use_container_width=True, hide_index=True)
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Начислено (ФОТ)", money(df["Начислено, ₽"].sum()))
-    c2.metric("Выплачено", money(df["Выплачено, ₽"].sum()))
-    c3.metric("Долг (с ноября)", money(df["Долг, ₽"].sum()))
+                                     "Долг на начало, ₽", "Начислено, ₽", "Выплачено, ₽",
+                                     "Долг, ₽ (− долг / + переплата)"])
+
+    def _red_neg(v):
+        try:
+            return "color:#c62828;font-weight:600" if float(v) < 0 else ""
+        except Exception:
+            return ""
+
+    st.dataframe(
+        df.style.map(_red_neg, subset=["Долг на начало, ₽", "Долг, ₽ (− долг / + переплата)"]),
+        use_container_width=True, hide_index=True)
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Долг на начало", money(df["Долг на начало, ₽"].sum()))
+    c2.metric("Начислено (ФОТ)", money(df["Начислено, ₽"].sum()))
+    c3.metric("Выплачено", money(df["Выплачено, ₽"].sum()))
+    c4.metric("Долг (− / +)", money(df["Долг, ₽ (− долг / + переплата)"].sum()))
 
     if dir_shifts:
         st.markdown("### Смены по направлениям")
