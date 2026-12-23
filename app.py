@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-21.1"
+APP_VERSION = "сборка 2026-12-21.2"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -1331,6 +1331,23 @@ def page_staff() -> None:
         st.info("В табеле пока нет рабочих смен (код «Р»). Заполни через форму табеля.")
         return
 
+    # начислено (из листа «Начислено» — твоя колонка «фот начислено»)
+    nach = {}
+    cum_nach = {}
+    try:
+        nac = _read_sheet(sh, "Начислено")
+        if not nac.empty and len(nac.columns) > 2:
+            for _, r in nac.iterrows():
+                ndt = str(r.iloc[1]).strip() if len(nac.columns) > 1 else ""
+                nm = str(r.iloc[0]).strip()
+                val = _money(r.iloc[2])
+                if _in_period(ndt):
+                    nach[nm] = nach.get(nm, 0.0) + val
+                if _cum_dt(ndt):
+                    cum_nach[nm] = cum_nach.get(nm, 0.0) + val
+    except gspread.WorksheetNotFound:
+        nach = {}
+
     # выплачено (полная зарплата за месяц) из листа «Выплаты»
     paid = {}
     cum_paid = {}
@@ -1348,23 +1365,15 @@ def page_staff() -> None:
     except gspread.WorksheetNotFound:
         paid = {}
 
-    # начислено нарастающим итогом (смены × ставка, с ноября)
-    cum_shifts = Counter()
-    for _, r in tab.iterrows():
-        dt = str(r.iloc[0]).strip() if len(tab.columns) > 0 else ""
-        name = str(r.iloc[1]).strip() if len(tab.columns) > 1 else ""
-        code = str(r.iloc[2]).strip().upper() if len(tab.columns) > 2 else ""
-        if not _cum_dt(dt):
-            continue
-        if code in ("Р", "P"):
-            cum_shifts[name] += 1
-
+    # все сотрудники: у кого есть смены, начислено или выплачено
+    all_names = set(shifts) | set(nach) | set(paid) | set(cum_nach) | set(cum_paid)
     rows = []
-    for name, n in shifts.most_common():
+    for name in sorted(all_names, key=lambda x: -cum_nach.get(x, 0.0)):
         r = rate.get(name, 0.0)
-        fot = round(n * r, 2)
+        n = shifts.get(name, 0)
+        fot = round(nach.get(name, 0.0), 2)
         p = round(paid.get(name, 0.0), 2)
-        debt = round(cum_shifts.get(name, 0) * r - cum_paid.get(name, 0.0), 2)
+        debt = round(cum_nach.get(name, 0.0) - cum_paid.get(name, 0.0), 2)
         rows.append([name, direction.get(name, ""), n, r, fot, p, debt])
 
     df = pd.DataFrame(rows, columns=["Сотрудник", "Направление", "Смены", "Ставка, ₽",
