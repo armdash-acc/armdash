@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-27.2"
+APP_VERSION = "сборка 2026-12-27.4"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -709,34 +709,50 @@ def page_overview() -> None:
     st.caption("Спад виден по столбцу «Δ к пред., %» и по красным столбцам. "
                "Текущий (неполный) месяц по сумме ниже — сравнивайте по «Ср. в день».")
 
-    # --- накопленная выручка по дням месяца (видно «провал» середины) -------
-    st.markdown("### Накопленная выручка по дням месяца")
+    # --- накопленная выручка по рабочим дням (без выходных — честное сравнение) ---
+    st.markdown("### Накопленная выручка по рабочим дням")
     dk = daily.copy()
-    dk["День"] = [d.day for d in dk["Дата"]]
     dk["Месяц"] = [d.strftime("%Y-%m") for d in dk["Дата"]]
+    dk["Вых."] = [d.weekday() >= 5 for d in dk["Дата"]]
+    dk = dk[~dk["Вых."]].copy()
+    dk["Раб.день"] = dk.groupby("Месяц").cumcount() + 1
     dk["Накопл."] = dk.groupby("Месяц")["Сумма"].cumsum()
 
     months = sorted(dk["Месяц"].unique())
     gray = ["#B0BEC5", "#90A4AE", "#78909C", "#607D8B", "#546E7A", "#455A64"]
+    _MONTH_RU = {"01": "янв", "02": "фев", "03": "мар", "04": "апр", "05": "май", "06": "июн",
+                 "07": "июл", "08": "авг", "09": "сен", "10": "окт", "11": "ноя", "12": "дек"}
     fig_c = go.Figure()
+    annotations = []
     for i, m in enumerate(months):
         sub = dk[dk["Месяц"] == m]
         is_last = (i == len(months) - 1)
         fig_c.add_trace(go.Scatter(
-            x=sub["День"], y=sub["Накопл."],
+            x=sub["Раб.день"], y=sub["Накопл."],
             mode="lines+markers", name=m,
             line=dict(width=3.5 if is_last else 1.5,
                       color="#C62828" if is_last else gray[i % len(gray)]),
             marker=dict(size=4 if is_last else 3),
-            hovertemplate="%{fullData.name}<br>%{x}-е число: %{y:,.0f} ₽<extra></extra>",
+            hovertemplate="%{fullData.name}<br>%{x}-й раб. день: %{y:,.0f} ₽<extra></extra>",
         ))
-    fig_c.update_layout(xaxis_title="Число месяца", yaxis_title="Накопленная выручка",
+        # подпись линии у последней точки
+        last_day = int(sub["Раб.день"].max())
+        last_val = float(sub.loc[sub["Раб.день"] == last_day, "Накопл."].iloc[0])
+        label = _MONTH_RU.get(m[5:7], m)
+        annotations.append(dict(
+            x=last_day, y=last_val, text=label,
+            showarrow=False, xanchor="left", xshift=8,
+            font=dict(size=12, color="#C62828" if is_last else "#455A64",
+                      family="Segoe UI, Roboto, sans-serif"),
+        ))
+    fig_c.update_layout(annotations=annotations, xaxis_title="Рабочий день месяца (без выходных)",
+                        yaxis_title="Накопленная выручка",
                         yaxis_tickformat=",.0f", hovermode="x unified")
-    chart_layout(fig_c, "Накопленная выручка: месяц к месяцу по числу", height=400)
+    chart_layout(fig_c, "Накопленная выручка по рабочим дням: месяц к месяцу", height=400)
     st.plotly_chart(fig_c, use_container_width=True)
-    st.caption("Если линия текущего месяца (красная) идёт ниже прошлых почти весь месяц и "
-               "догоняет только в конце — значит, был спад, а последние дни его «вытянули». "
-               "Сравнивай месяцы на одном числе (20-е с 20-м), а не итог за месяц.")
+    st.caption("Выходные убраны — месяцы сравниваются честно (рабочий день с рабочим днём). "
+               "Если линия текущего месяца идёт ниже прошлых — это спад по рабочим дням, "
+               "без искажения выходными.")
 
     cl, cr = st.columns(2)
     with cl:
