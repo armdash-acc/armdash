@@ -35,7 +35,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-23.2"
+APP_VERSION = "сборка 2026-12-27.2"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -670,6 +670,74 @@ def page_overview() -> None:
     chart_layout(fig, "Выручка по дням", height=420)
     st.plotly_chart(fig, use_container_width=True)
 
+    # --- выручка по месяцам (тренд) -----------------------------------------
+    st.markdown("### Выручка по месяцам (тренд)")
+    dm = daily.copy()
+    dm["Месяц"] = [d.strftime("%Y-%m") for d in dm["Дата"]]
+    monthly = (dm.groupby("Месяц")
+               .agg(Выручка=("Сумма", "sum"), Дней=("Сумма", "count"))
+               .reset_index())
+    monthly["Ср. в день"] = monthly["Выручка"] / monthly["Дней"].replace(0, float("nan"))
+    monthly["Δ к пред., %"] = monthly["Выручка"].pct_change() * 100
+
+    mcolors = []
+    for i, row in monthly.iterrows():
+        if i == 0:
+            mcolors.append("#607D8B")
+        elif pd.notna(row["Δ к пред., %"]) and row["Δ к пред., %"] < 0:
+            mcolors.append("#C62828")
+        else:
+            mcolors.append("#2E7D32")
+
+    fig_m = go.Figure(go.Bar(
+        x=monthly["Месяц"], y=monthly["Выручка"],
+        text=[money(v) for v in monthly["Выручка"]],
+        textposition="outside", cliponaxis=False,
+        marker_color=mcolors, marker_line_width=0,
+        customdata=[f"{v:+.1f}%" if pd.notna(v) else "—" for v in monthly["Δ к пред., %"]],
+        hovertemplate="%{x}<br>Выручка: %{y:,.0f} ₽<br>Δ к пред. мес.: %{customdata}<extra></extra>",
+    ))
+    fig_m.update_layout(yaxis_title="Выручка", yaxis_tickformat=",.0f", hovermode="x unified")
+    chart_layout(fig_m, "Выручка по месяцам (красный — спад, зелёный — рост)", height=360)
+    st.plotly_chart(fig_m, use_container_width=True)
+
+    tbm = monthly.copy()
+    tbm["Выручка"] = [money_str(v) for v in tbm["Выручка"]]
+    tbm["Ср. в день"] = [money_str(v) for v in tbm["Ср. в день"]]
+    tbm["Δ к пред., %"] = [f"{v:+.1f}%" if pd.notna(v) else "—" for v in tbm["Δ к пред., %"]]
+    st.dataframe(tbm, use_container_width=True, hide_index=True)
+    st.caption("Спад виден по столбцу «Δ к пред., %» и по красным столбцам. "
+               "Текущий (неполный) месяц по сумме ниже — сравнивайте по «Ср. в день».")
+
+    # --- накопленная выручка по дням месяца (видно «провал» середины) -------
+    st.markdown("### Накопленная выручка по дням месяца")
+    dk = daily.copy()
+    dk["День"] = [d.day for d in dk["Дата"]]
+    dk["Месяц"] = [d.strftime("%Y-%m") for d in dk["Дата"]]
+    dk["Накопл."] = dk.groupby("Месяц")["Сумма"].cumsum()
+
+    months = sorted(dk["Месяц"].unique())
+    gray = ["#B0BEC5", "#90A4AE", "#78909C", "#607D8B", "#546E7A", "#455A64"]
+    fig_c = go.Figure()
+    for i, m in enumerate(months):
+        sub = dk[dk["Месяц"] == m]
+        is_last = (i == len(months) - 1)
+        fig_c.add_trace(go.Scatter(
+            x=sub["День"], y=sub["Накопл."],
+            mode="lines+markers", name=m,
+            line=dict(width=3.5 if is_last else 1.5,
+                      color="#C62828" if is_last else gray[i % len(gray)]),
+            marker=dict(size=4 if is_last else 3),
+            hovertemplate="%{fullData.name}<br>%{x}-е число: %{y:,.0f} ₽<extra></extra>",
+        ))
+    fig_c.update_layout(xaxis_title="Число месяца", yaxis_title="Накопленная выручка",
+                        yaxis_tickformat=",.0f", hovermode="x unified")
+    chart_layout(fig_c, "Накопленная выручка: месяц к месяцу по числу", height=400)
+    st.plotly_chart(fig_c, use_container_width=True)
+    st.caption("Если линия текущего месяца (красная) идёт ниже прошлых почти весь месяц и "
+               "догоняет только в конце — значит, был спад, а последние дни его «вытянули». "
+               "Сравнивай месяцы на одном числе (20-е с 20-м), а не итог за месяц.")
+
     cl, cr = st.columns(2)
     with cl:
         if D_SRC in o_sales.columns and len(o_sales):
@@ -958,6 +1026,31 @@ def page_assortment() -> None:
     tbl["Выручка"] = tbl["Выручка"].apply(money_str)
     tbl["Доля"] = tbl["Доля"].apply(lambda v: f"{v:.1%}")
     st.dataframe(tbl.rename(columns={"Выручка": "Выручка, ₽"}), use_container_width=True, hide_index=True)
+
+    # Продано мяса (сырьё), кг
+    try:
+        meat = _read_sheet(sh, "Мясо продано")
+    except gspread.WorksheetNotFound:
+        meat = pd.DataFrame()
+    if not meat.empty and len(meat.columns) > 2:
+        meat.columns = [str(c).strip() for c in meat.columns]
+        mdf = meat.copy()
+        mdf["Кг"] = pd.to_numeric(mdf["Кг"], errors="coerce").fillna(0.0)
+        d1s = st.session_state.get("d1")
+        d2s = st.session_state.get("d2")
+        if d1s is not None and d2s is not None:
+            mo1 = d1s.strftime("%Y-%m")
+            mo2 = d2s.strftime("%Y-%m")
+            mdf = mdf[(mdf["Месяц"] >= mo1) & (mdf["Месяц"] <= mo2)]
+        if not mdf.empty:
+            st.markdown("#### Продано мяса (сырьё), кг")
+            st.caption("Готовый вес блюда из прайса × коэффициент выхода к сырью (шашлык 1.4, люля 1.0, курица с костью 1.5).")
+            summ = mdf.groupby("Мясо")["Кг"].sum().reset_index().sort_values("Кг", ascending=False)
+            bar_m = px.bar(summ, x="Мясо", y="Кг", color="Мясо")
+            bar_m.update_traces(showlegend=False)
+            chart_layout(bar_m, "Продано мяса (сырьё), кг", height=360)
+            st.plotly_chart(bar_m, use_container_width=True)
+            st.dataframe(summ.rename(columns={"Кг": "Кг (сырьё)"}), use_container_width=True, hide_index=True)
 
     if bad:
         if inflated:
