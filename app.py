@@ -36,7 +36,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-28.1"
+APP_VERSION = "сборка 2026-12-28.2"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -905,6 +905,8 @@ def page_sources() -> None:
 
 def page_assortment() -> None:
     st.header("Ассортимент")
+    gc = google_client()
+    sh = gc.open_by_key(CFG["spreadsheet_id"])
     if I_INFO.get("dates_note"):
         st.info(I_INFO["dates_note"])
     if not ITEMS_HAVE_DATE:
