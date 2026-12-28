@@ -36,7 +36,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-28.3"
+APP_VERSION = "сборка 2026-12-28.7"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -1051,28 +1051,95 @@ def page_assortment() -> None:
         meat = _read_sheet(sh, "Мясо продано")
     except gspread.WorksheetNotFound:
         meat = pd.DataFrame()
+
+    def _mn(v):
+        try:
+            return float(str(v).replace("\u00a0", " ").replace(" ", "").replace(",", "."))
+        except Exception:
+            return 0.0
+
+    def _meat_kind(name):
+        d = str(name).lower()
+        # не мясо: приправы, соусы, оболочки
+        if any(k in d for k in ("приправа", "специ", "соус", "оболочк")):
+            return None
+        if any(k in d for k in ("говяд", "пашина", "телят")):
+            return "Говядина"
+        if any(k in d for k in ("баран", "ягнен", "каре", "голяшк")):
+            return "Баранина"
+        if any(k in d for k in ("свин", "шея", "сало", "бекон", "карбонад", "грудинк")):
+            return "Свинина"
+        if any(k in d for k in ("куриц", "курин", "бедро", "бедр", "голень", "крыл", "филе", "грудк", "окорок", "тушка")):
+            return "Курица"
+        return None
+
     if not meat.empty and len(meat.columns) > 2:
         meat.columns = [str(c).strip() for c in meat.columns]
         mdf = meat.copy()
-        mdf["Кг"] = pd.to_numeric(
-            mdf["Кг"].astype(str).str.replace("\u00a0", " ").str.replace(" ", "")
-            .str.replace(",", "."), errors="coerce",
-        ).fillna(0.0)
+
+        def _parse_col(c):
+            if c not in mdf.columns:
+                return pd.Series([0.0] * len(mdf))
+            return pd.to_numeric(
+                mdf[c].astype(str).str.replace("\u00a0", " ").str.replace(" ", "")
+                .str.replace(",", "."), errors="coerce",
+            ).fillna(0.0)
+
+        mdf["Сырьё (без ужарки), кг"] = _parse_col("Сырьё (без ужарки), кг")
+        mdf["Готовое (с ужаркой), кг"] = _parse_col("Готовое (с ужаркой), кг")
+        if mdf["Сырьё (без ужарки), кг"].sum() == 0 and "Кг" in mdf.columns:
+            mdf["Сырьё (без ужарки), кг"] = _parse_col("Кг")
+        if mdf["Готовое (с ужаркой), кг"].sum() == 0 and "Без ужарки, кг" in mdf.columns:
+            mdf["Готовое (с ужаркой), кг"] = _parse_col("Без ужарки, кг")
         d1s = st.session_state.get("d1")
         d2s = st.session_state.get("d2")
-        if d1s is not None and d2s is not None:
-            mo1 = d1s.strftime("%Y-%m")
-            mo2 = d2s.strftime("%Y-%m")
+        mo1 = d1s.strftime("%Y-%m") if d1s is not None else None
+        mo2 = d2s.strftime("%Y-%m") if d2s is not None else None
+        if mo1 and mo2:
             mdf = mdf[(mdf["Месяц"] >= mo1) & (mdf["Месяц"] <= mo2)]
         if not mdf.empty:
-            st.markdown("#### Продано мяса (сырьё), кг")
-            st.caption("Готовый вес блюда из прайса × коэффициент выхода к сырью (шашлык 1.4, люля 1.0, курица с костью 1.5).")
-            summ = mdf.groupby("Мясо")["Кг"].sum().reset_index().sort_values("Кг", ascending=False)
-            bar_m = px.bar(summ, x="Мясо", y="Кг", color="Мясо")
+            # куплено (приход) за тот же период
+            bought = {}
+            try:
+                pr = _read_sheet(sh, "Приход")
+            except gspread.WorksheetNotFound:
+                pr = pd.DataFrame()
+            if not pr.empty and len(pr.columns) > 4:
+                for _, rr in pr.iterrows():
+                    dt = str(rr.iloc[0]).strip()[:10]
+                    if len(dt) < 7:
+                        continue
+                    mo = dt[:7]
+                    if mo1 and mo2 and not (mo1 <= mo <= mo2):
+                        continue
+                    kind = _meat_kind(rr.iloc[3])
+                    if kind:
+                        bought[kind] = bought.get(kind, 0.0) + _mn(rr.iloc[4])
+
+            st.markdown("#### Продано мяса: без ужарки (сырьё) и с ужаркой (готовое), кг")
+            st.caption("Продано (без ужарки) — сколько сырья ушло до готовки (готовый вес × коэффициент ужарки: "
+                       "шашлык 1.4, люля 1.0, курица с костью 1.5). Продано (с ужаркой) — вес в тарелке. "
+                       "Куплено — из листа «Приход» за выбранный период.")
+            agg = (mdf.groupby("Мясо")[["Сырьё (без ужарки), кг", "Готовое (с ужаркой), кг"]].sum().reset_index()
+                   .rename(columns={"Сырьё (без ужарки), кг": "Продано (без ужарки), кг",
+                                    "Готовое (с ужаркой), кг": "Продано (готовое, с ужаркой), кг"})
+                   .sort_values("Продано (без ужарки), кг", ascending=False))
+            agg["Куплено, кг"] = agg["Мясо"].map(lambda m: round(bought.get(m, 0.0), 1))
+            agg["Остаток на конец, кг"] = [
+                round(b - s, 1) if b > 0 else None
+                for b, s in zip(agg["Куплено, кг"], agg["Продано (без ужарки), кг"])
+            ]
+            bar_m = px.bar(agg, x="Мясо", y="Продано (без ужарки), кг", color="Мясо")
             bar_m.update_traces(showlegend=False)
-            chart_layout(bar_m, "Продано мяса (сырьё), кг", height=360)
+            chart_layout(bar_m, "Продано мяса (без ужарки, сырьё), кг", height=360)
             st.plotly_chart(bar_m, use_container_width=True)
-            st.dataframe(summ.rename(columns={"Кг": "Кг (сырьё)"}), use_container_width=True, hide_index=True)
+            st.dataframe(
+                agg[["Мясо", "Продано (без ужарки), кг", "Продано (готовое, с ужаркой), кг",
+                     "Куплено, кг", "Остаток на конец, кг"]],
+                use_container_width=True, hide_index=True,
+            )
+            st.caption("Остаток на конец = Куплено − Продано (сырьё). "
+                       "Пусто, если по мясу не было прихода за период.")
 
     if bad:
         if inflated:
