@@ -36,7 +36,7 @@ BASE = Path(__file__).resolve().parent
 CFG_PATH = BASE / "config.yaml"
 
 # Версия сборки: видна в сайдбаре внизу. По ней сразу понятно, какой файл запущен.
-APP_VERSION = "сборка 2026-12-28.2"
+APP_VERSION = "сборка 2026-12-28.3"
 
 # Если файл обновили, а сессия осталась — данные в памяти старые.
 # Сбрасываем их принудительно, чтобы не смотреть на цифры прошлой версии.
@@ -1054,7 +1054,10 @@ def page_assortment() -> None:
     if not meat.empty and len(meat.columns) > 2:
         meat.columns = [str(c).strip() for c in meat.columns]
         mdf = meat.copy()
-        mdf["Кг"] = pd.to_numeric(mdf["Кг"], errors="coerce").fillna(0.0)
+        mdf["Кг"] = pd.to_numeric(
+            mdf["Кг"].astype(str).str.replace("\u00a0", " ").str.replace(" ", "")
+            .str.replace(",", "."), errors="coerce",
+        ).fillna(0.0)
         d1s = st.session_state.get("d1")
         d2s = st.session_state.get("d2")
         if d1s is not None and d2s is not None:
